@@ -293,7 +293,8 @@ def _identity(ctx: ToolContext) -> tuple[str, str | None, str | None]:
     return want, ctx.http.session_cookie(want), want
 
 
-def _handler(ctx: ToolContext, call: _Call, guard_session: str | None):
+def _handler(ctx: ToolContext, call: _Call, guard_session: str | None,
+             auth_capture: dict[str, Any] | None = None):
     """The route handler: every request the page makes, answered by the guard."""
     from src.greybox_web.netguard import (
         BudgetExhausted,
@@ -333,8 +334,22 @@ def _handler(ctx: ToolContext, call: _Call, guard_session: str | None):
                                  "resource": req.resource_type})
             await route.abort("blockedbyclient")
             return
-        headers = [(k, v) for k, v in (await req.all_headers()).items()
+        request_headers = await req.all_headers()
+        headers = [(k, v) for k, v in request_headers.items()
                    if k.lower() not in _DROP_REQ and not k.startswith(":")]
+        request_session = guard_session
+        # During an operator-authorised browser login, the SPA receives an OIDC
+        # token and attaches it to its API requests. The guard normally owns all
+        # Authorization headers, so register that browser-issued Bearer token as
+        # the named identity before forwarding the first authenticated request.
+        # Other browser calls never enable this path.
+        if auth_capture and auth_capture.get("enabled"):
+            bearer = request_headers.get("authorization", "")
+            if bearer.startswith("Bearer ") and len(bearer) > 23:
+                if bearer != auth_capture.get("last_bearer"):
+                    ctx.http.establish_session(auth_capture["label"], None, bearer)
+                    auth_capture["last_bearer"] = bearer
+                request_session = auth_capture["label"]
         cookie = (await req.header_value("cookie")) or ""
         body = req.post_data_buffer
         try:
@@ -345,7 +360,7 @@ def _handler(ctx: ToolContext, call: _Call, guard_session: str | None):
             resp = await ctx.http.request(
                 req.method, url, headers=headers, body=body,
                 content_type=await req.header_value("content-type"),
-                follow=not is_nav, session=guard_session, cookie=cookie)
+                follow=not is_nav, session=request_session, cookie=cookie)
         except ScopeViolation as exc:
             call.blocked.append({"url": _clean_url(url), "reason": exc.reason,
                                  "resource": req.resource_type, "method": req.method})
@@ -369,6 +384,29 @@ def _handler(ctx: ToolContext, call: _Call, guard_session: str | None):
             await route.abort("blockedbyclient")
             return
         call.exchange_ids.extend(i for i in (resp.exchange_ids or []) if i is not None)
+        # Some OIDC SPAs complete the code exchange before making any API call.
+        # Keep the token issued by the in-scope identity provider so a successful
+        # return to the app can establish the named session in that case too.
+        if (auth_capture and auth_capture.get("enabled") and resp.status == 200
+                and _is_idp_url(url, scope)
+                and urlsplit(url).path.lower().endswith(
+                    "/protocol/openid-connect/token")):
+            from src.greybox_web.tools.auth import token_from_body
+            token, scheme = token_from_body(resp)
+            if token and scheme == "Bearer":
+                from src.greybox_web import redaction
+                redaction.register_secret(token)
+                auth_capture["oidc_bearer"] = f"Bearer {token}"
+        if (auth_capture and request_session == auth_capture.get("label")
+                and 200 <= resp.status < 300
+                and not _is_idp_url(url, scope)):
+            auth_capture["successful_requests"] = (
+                auth_capture.get("successful_requests", 0) + 1)
+            if (req.method == "GET" and req.resource_type in ("xhr", "fetch")
+                    and not urlsplit(url).query):
+                urls = auth_capture.setdefault("successful_app_urls", [])
+                if len(urls) < 3 and _clean_url(url) not in urls:
+                    urls.append(_clean_url(url))
         location = resp.header("location") if 300 <= resp.status < 400 else None
         if location:
             target = urljoin(url, location.strip())
@@ -448,14 +486,17 @@ async def _ws_refuse(ws_route, call: _Call) -> None:
         pass
 
 
-async def _page(ctx: ToolContext, call: _Call):
-    identity, cookie, guard_session = _identity(ctx)
+async def _page(ctx: ToolContext, call: _Call, *,
+                login_identity: str | None = None,
+                auth_capture: dict[str, Any] | None = None):
+    identity, cookie, guard_session = _identity(ctx) if login_identity is None else (
+        login_identity, None, "anon")
     sess = session_for(ctx)
     bctx = await sess.context(identity, cookie, ctx.base_url,
                               ctx.http.jar(identity) if hasattr(ctx.http, "jar")
                               else None)
     page = await bctx.new_page()
-    await page.route("**/*", _handler(ctx, call, guard_session))
+    await page.route("**/*", _handler(ctx, call, guard_session, auth_capture))
     try:
         await page.route_web_socket("**/*", lambda ws: _ws_refuse(ws, call))
     except AttributeError:                             # Playwright < 1.48
@@ -752,6 +793,110 @@ def _unavailable(tool: str, url: str) -> ToolResult:
 # --------------------------------------------------------------------- tools
 
 
+async def login_account(ctx: ToolContext, label: str, secret: dict[str, Any]
+                        ) -> ToolResult:
+    """Submit an operator's account through an in-scope browser login form.
+
+    Starting at the application URL lets an OIDC client create its own state and
+    PKCE verifier before redirecting to the identity provider. Only a form on an
+    allowed host receives the credentials. The page's Bearer token is captured
+    by the route guard, then registered as this run's named identity.
+    """
+    from src.greybox_web import redaction
+
+    start = urljoin(ctx.base_url, str(secret.get("login_url") or ctx.base_url))
+    if not ctx.scope.check_url(start).allowed:
+        return ToolResult(summary=f"browser login for {label}: start URL out of scope",
+                          counts={"established": 0})
+    if not available():
+        return ToolResult(summary=f"browser login for {label}: browser unavailable",
+                          counts={"established": 0})
+    redaction.register_secret(str(secret["password"]))
+    # A repeat login can open an already-authenticated browser context. If no
+    # password form appears, this attempt has not disproved the existing session.
+    # Keep it for subsequent tools (or an explicit session freshness check).
+    had_session = label in {s.get("label") for s in ctx.http.sessions()}
+    call = _Call()
+    capture: dict[str, Any] = {"label": label, "enabled": False}
+    page, identity = await _page(ctx, call, login_identity=label,
+                                 auth_capture=capture)
+    reason = "login did not return to the application"
+    established = False
+    try:
+        if ctx.progress:
+            ctx.progress("opening", "Opening the login screen")
+        await page.goto(start, wait_until="domcontentloaded")
+        await _settle(page, 1000)
+        password = page.locator('input[type="password"]').first
+        if await password.count() == 0:
+            reason = "no password form appeared"
+        else:
+            if ctx.progress:
+                ctx.progress("form", "Password form found")
+            form = password.locator("xpath=ancestor::form[1]")
+            action = await form.evaluate("f => f.action") if await form.count() else ""
+            if not action or not ctx.scope.check_url(action).allowed:
+                reason = "login form action is outside the run's scope"
+            else:
+                user = form.locator('input[name="username"], input[name="email"], '
+                                    'input[type="email"], input[type="text"]').first
+                if await user.count() == 0:
+                    reason = "no username field appeared"
+                else:
+                    await user.fill(str(secret["user"]))
+                    await password.fill(str(secret["password"]))
+                    capture["enabled"] = True
+                    if ctx.progress:
+                        ctx.progress("submitting", "Submitting the selected account")
+                    submit = form.locator('button[type="submit"], '
+                                          'input[type="submit"]').first
+                    if await submit.count():
+                        await submit.click()
+                    else:
+                        await password.press("Enter")
+                    await _settle(page, 1800)
+                    if ctx.progress:
+                        ctx.progress("checking", "Checking the return to the application")
+                    await _protect_jar(page, ctx, label)
+                    app_host = urlsplit(ctx.base_url).hostname
+                    final = urlsplit(page.url)
+                    oidc_bearer = capture.get("oidc_bearer")
+                    returned_to_app = (final.hostname == app_host and
+                                       await page.locator('input[type="password"]').count() == 0)
+                    if returned_to_app and oidc_bearer and not any(
+                            s.get("label") == label for s in ctx.http.sessions()):
+                        ctx.http.establish_session(label, None, oidc_bearer)
+                    established = (final.hostname == app_host and
+                                   (capture.get("successful_requests", 0) > 0
+                                    or (returned_to_app and bool(oidc_bearer))) and
+                                   label in {s.get("label") for s in ctx.http.sessions()})
+                    if established:
+                        reason = ("browser session established" if
+                                  capture.get("successful_requests", 0) > 0 else
+                                  "OIDC token captured; application access unverified")
+        return ToolResult(
+            summary=f"browser login for {label}: {reason}",
+            counts={"requests": len(call.requests),
+                    "established": int(established)},
+            observations=[Observation(
+                key=f"auth.login|browser|{label}",
+                label=f"browser login for account {label}: {reason}",
+                url=start, exchange_ids=call.exchange_ids[:20],
+                facts={"account": label, "method": "browser",
+                       "established": established,
+                       "app_requests_succeeded": bool(capture.get("successful_requests", 0)),
+                       "successful_app_requests": int(capture.get("successful_requests", 0)),
+                       "successful_app_urls": capture.get("successful_app_urls", []),
+                       "final_host": urlsplit(page.url).hostname,
+                       "blocked": len(call.blocked)})])
+    finally:
+        await _close_page(page, ctx, identity)
+        if not established and not had_session:
+            ctx.http.discard_session(label)
+            ctx.http.forget_jar(label)
+            await session_for(ctx).discard(label)
+
+
 async def visit(ctx: ToolContext) -> ToolResult:
     """``browser.visit {url, wait_ms?, timeout_s?, session?}``."""
     url = str(ctx.params.get("url") or ctx.base_url)
@@ -762,6 +907,7 @@ async def visit(ctx: ToolContext) -> ToolResult:
     call = _Call()
     started = time.monotonic()
     page, identity = await _page(ctx, call)
+    extra = None
     try:
         error = None
         try:
@@ -773,10 +919,22 @@ async def visit(ctx: ToolContext) -> ToolResult:
             await _settle(page, int(ctx.params.get("wait_ms") or 1200))
         await _protect_jar(page, ctx, identity)
         snap = await _snapshot(page)
+        pattern = str(ctx.params.get("expected_text_regex") or "")
+        if pattern:
+            import regex
+            try:
+                extra = {"expected_text_matched": bool(regex.search(
+                    pattern, str(snap.get("text") or "")[:MAX_TEXT], timeout=0.05))}
+            except TimeoutError:
+                extra = {"expected_text_matched": False,
+                         "expected_text_error": "match timed out"}
+            except regex.error:
+                extra = {"expected_text_matched": False,
+                         "expected_text_error": "invalid pattern"}
     finally:
         await _close_page(page, ctx, identity)
     return _result(ctx, "browser.visit", url, call, snap, identity,
-                   {"error": error} if error else None, started)
+                   {**(extra or {}), **({"error": error} if error else {})}, started)
 
 
 async def act(ctx: ToolContext) -> ToolResult:

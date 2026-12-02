@@ -4,12 +4,18 @@
 """
 from __future__ import annotations
 
+import asyncio
+import json
+import time
 import uuid
+import regex
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import urljoin
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +40,8 @@ from src.greybox_web.schemas import (
     CredentialRef,
     LastRun,
     PreflightResult,
+    LoginValidationRequest,
+    LoginValidationResponse,
     ScopePolicyOut,
     TargetCreate,
     TargetNormalized,
@@ -61,6 +69,9 @@ router = APIRouter(prefix="/greybox", tags=["greybox"])
 # In-process preflight rate limit: one call per target per 5 s.
 _PREFLIGHT_AT: dict[uuid.UUID, float] = {}
 PREFLIGHT_INTERVAL_S = 5.0
+_LOGIN_CHECK_AT: dict[uuid.UUID, float] = {}
+_LOGIN_CHECK_ACTIVE: set[uuid.UUID] = set()
+LOGIN_CHECK_INTERVAL_S = 10.0
 
 
 # ------------------------------------------------------------------- evaluation
@@ -92,6 +103,8 @@ async def evaluate(session: AsyncSession, owner_id: uuid.UUID, *, name: str,
                    description: str | None, base_url: str, scope: dict[str, Any] | None,
                    limits: dict[str, Any] | None, checks: list[str] | None,
                    credential_id: uuid.UUID | None,
+                   success_url: str | None = None,
+                   success_text_regex: str | None = None,
                    account_ids: list[uuid.UUID] | None = None,
                    egress_proxy_id: uuid.UUID | None = None,
                    model_backend: str | None = "", model: str | None = "",
@@ -119,6 +132,20 @@ async def evaluate(session: AsyncSession, owner_id: uuid.UUID, *, name: str,
     if mode != modes.WEB:
         warnings.append(f"{mode} assessment: the web checks and the browser are not "
                         "used; discovery and inventory tools apply instead.")
+
+    success_url = urljoin(base, success_url.strip()) if base and success_url and success_url.strip() else None
+    success_text_regex = success_text_regex.strip() if success_text_regex else None
+    if success_text_regex and not success_url:
+        errors.append(FieldError(("success_text_regex",),
+                                 "Set a successful login URL before adding a page text regex"))
+    if success_text_regex:
+        try:
+            regex.compile(success_text_regex)
+        except regex.error as exc:
+            errors.append(FieldError(("success_text_regex",), f"Invalid regex: {exc}"))
+    if success_url and policy and not policy.check_url(success_url).allowed:
+        errors.append(FieldError(("success_url",),
+                                 "Successful login URL must be within the authorised scope"))
 
     if checks is not None:
         seen: list[str] = []
@@ -200,6 +227,7 @@ async def evaluate(session: AsyncSession, owner_id: uuid.UUID, *, name: str,
 
     normalized = TargetNormalized(
         name=name, description=description, base_url=base,
+        success_url=success_url, success_text_regex=success_text_regex,
         scope=ScopePolicyOut(**policy.to_dict()), limits=merged_limits, checks=checks,
         credential_id=credential_id, account_ids=accounts,
         egress_proxy_id=egress_proxy_id,
@@ -254,7 +282,9 @@ async def to_reads(session: AsyncSession, targets: list[GreyboxTarget]) -> list[
         lr = last.get(t.id)
         out.append(TargetRead(
             id=t.id, owner_id=t.owner_id, name=t.name, description=t.description,
-            base_url=t.base_url, scope=ScopePolicyOut(**policy.to_dict()),
+            base_url=t.base_url, success_url=t.success_url,
+            success_text_regex=t.success_text_regex,
+            scope=ScopePolicyOut(**policy.to_dict()),
             scope_summary=policy.summary(),
             limits=stored_limits(t.limits),
             checks=gb_checks.resolve_checks(t.checks, policy.allow_auth_testing),
@@ -295,6 +325,7 @@ async def validate_target(
     ev = await evaluate(
         session, user.id, name=data.name, description=data.description,
         base_url=data.base_url,
+        success_url=data.success_url, success_text_regex=data.success_text_regex,
         scope=data.scope.model_dump(exclude_none=True) if data.scope else None,
         limits=data.limits.model_dump(exclude_none=True) if data.limits else None,
         checks=data.checks, credential_id=data.credential_id,
@@ -321,6 +352,7 @@ async def create_target(
     ev = await evaluate(
         session, user.id, name=payload.name, description=payload.description,
         base_url=payload.base_url,
+        success_url=payload.success_url, success_text_regex=payload.success_text_regex,
         scope=payload.scope.model_dump(exclude_none=True) if payload.scope else None,
         limits=payload.limits.model_dump(exclude_none=True) if payload.limits else None,
         checks=payload.checks, credential_id=payload.credential_id,
@@ -334,6 +366,7 @@ async def create_target(
     n = ev.normalized
     target = GreyboxTarget(
         owner_id=user.id, name=n.name, description=n.description, base_url=n.base_url,
+        success_url=n.success_url, success_text_regex=n.success_text_regex,
         scope=n.scope.model_dump(), limits=n.limits.model_dump(), checks=n.checks,
         credential_id=n.credential_id, account_ids=n.account_ids,
         egress_proxy_id=n.egress_proxy_id,
@@ -474,6 +507,8 @@ async def update_target(
     ev = await evaluate(
         session, target.owner_id, name=pick("name", target.name), description=description,
         base_url=pick("base_url", target.base_url), scope=scope, limits=limits,
+        success_url=(payload.success_url if "success_url" in sent else target.success_url),
+        success_text_regex=(payload.success_text_regex if "success_text_regex" in sent else target.success_text_regex),
         checks=checks,
         credential_id=payload.credential_id if cred_changed else None,
         account_ids=payload.account_ids if acct_changed else None,
@@ -495,6 +530,8 @@ async def update_target(
     target.description = n.description
     target.base_url = n.base_url
     target.scope = n.scope.model_dump()
+    target.success_url = n.success_url
+    target.success_text_regex = n.success_text_regex
     target.limits = n.limits.model_dump()
     target.checks = n.checks
     if sent & {"model", "model_backend"}:
@@ -621,3 +658,172 @@ async def preflight_target(
         result = result.model_copy(
             update={"elapsed_ms": int((_time.monotonic() - started) * 1000)})
     return result
+
+
+@router.post("/targets/{target_id}/validate-login", response_model=LoginValidationResponse)
+async def validate_target_login(
+    target_id: uuid.UUID,
+    payload: LoginValidationRequest,
+    user: User = Depends(current_active_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> LoginValidationResponse:
+    """Check selected accounts without starting an assessment or persisting traffic."""
+    return await _validate_target_login(target_id, payload, user, session)
+
+
+async def _validate_target_login(
+    target_id: uuid.UUID, payload: LoginValidationRequest, user: User,
+    session: AsyncSession,
+    progress: Callable[[str, str, str | None], None] | None = None,
+) -> LoginValidationResponse:
+    from src.greybox_web.login_validation import check_account
+
+    if progress:
+        progress("scope", "Checking target scope and selected accounts", None)
+    target = await get_target_or_404(session, user, target_id)
+    if not payload.authorization_confirmed:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Confirm authorization to test this target")
+    if target.archived or modes.normalise_mode(target.assessment_mode) != modes.WEB:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Login validation needs an active web target")
+    scope = ScopePolicy.from_dict(target.scope)
+    if not scope.allow_auth_testing:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Authentication testing is disabled for this target")
+    account_ids = list(target.account_ids or [])
+    if not account_ids or len(account_ids) > 8:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Select one to eight test accounts on this target")
+    success_url = (urljoin(target.base_url, payload.success_url or target.success_url)
+                   if payload.success_url or target.success_url else None)
+    success_text_regex = (payload.success_text_regex
+                          if "success_text_regex" in payload.model_fields_set
+                          else target.success_text_regex)
+    if success_text_regex and not success_url:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "A successful login URL is required for the text pattern")
+    if success_text_regex:
+        try:
+            regex.compile(success_text_regex)
+        except regex.error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "The successful login text pattern is invalid") from None
+    if success_url and not scope.check_url(success_url).allowed:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "The successful login URL is outside the target scope")
+
+    # Resolve every start URL against the target, then check the exact stored
+    # scope before loading a browser or sending any credential.
+    accounts: list[tuple[str, dict, str]] = []
+    for raw_id in account_ids:
+        try:
+            cred = await session.get(Credential, uuid.UUID(str(raw_id)))
+            secret = validate_login_credential(cred, target.owner_id)
+        except (ValueError, CredentialRejected):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "A selected test account is unavailable") from None
+        start_url = urljoin(target.base_url, payload.login_url or
+                            secret.get("login_url") or target.base_url)
+        if not scope.check_url(start_url).allowed:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "The login screen is outside the target scope")
+        accounts.append((cred.label, secret, start_url))
+
+    proxy = None
+    if target.egress_proxy_id is not None:
+        from src.greybox_web.api.egress_proxies import proxy_problem, to_engine_proxy
+        problem, row = await proxy_problem(session, target.egress_proxy_id,
+                                           list(scope.allowed_hosts))
+        if problem or row is None:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Egress proxy unavailable: " + (problem or "unknown"))
+        proxy = to_engine_proxy(row)
+
+    now = time.monotonic()
+    if target_id in _LOGIN_CHECK_ACTIVE or now - _LOGIN_CHECK_AT.get(target_id, 0) < \
+            LOGIN_CHECK_INTERVAL_S:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            "A login check is running or was called moments ago")
+    _LOGIN_CHECK_ACTIVE.add(target_id)
+    _LOGIN_CHECK_AT[target_id] = now
+    base_url = target.base_url
+    limits = stored_limits(target.limits).model_dump()
+    started = time.monotonic()
+    try:
+        results = []
+        for label, secret, start_url in accounts:
+            if progress:
+                progress("account", "Starting login check", label)
+            result = await check_account(
+                base_url=base_url, login_url=start_url, scope=scope, limits=limits,
+                label=label, secret=secret, success_url=success_url,
+                success_text_regex=success_text_regex, proxy=proxy,
+                progress=(lambda stage, message, account=label:
+                          progress(stage, message, account)) if progress else None)
+            results.append(result)
+            if progress:
+                progress("account_result", result.detail, label)
+        ok = all(item.established and item.application_verified and
+                 (item.success_url_reached if success_url else True) and
+                 (item.success_text_matched if success_text_regex else True)
+                 for item in results)
+        if ok and success_url:
+            # A confirmed page becomes a repeatable session probe and a scan seed.
+            target.success_url = success_url
+            target.success_text_regex = success_text_regex
+            await session.commit()
+        return LoginValidationResponse(
+            ok=ok,
+            login_url=urljoin(base_url, payload.login_url) if payload.login_url else None,
+            success_url=success_url,
+            success_text_regex=success_text_regex,
+            accounts=results, elapsed_ms=int((time.monotonic() - started) * 1000))
+    finally:
+        _LOGIN_CHECK_ACTIVE.discard(target_id)
+
+
+@router.post("/targets/{target_id}/validate-login/stream", response_model=None)
+async def stream_target_login_validation(
+    target_id: uuid.UUID,
+    payload: LoginValidationRequest,
+    user: User = Depends(current_active_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> StreamingResponse:
+    """Stream secret-free login steps to the validation popup as NDJSON."""
+    await get_target_or_404(session, user, target_id)
+    if not payload.authorization_confirmed:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Confirm authorization to test this target")
+
+    async def events():
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+        async def work() -> None:
+            try:
+                result = await _validate_target_login(
+                    target_id, payload, user, session,
+                    lambda stage, message, account: queue.put_nowait({
+                        "kind": "progress", "stage": stage,
+                        "message": message, "account": account}))
+                queue.put_nowait({"kind": "done", "result": result.model_dump(mode="json")})
+            except HTTPException as exc:
+                queue.put_nowait({"kind": "error", "message": str(exc.detail)})
+            except Exception as exc:  # noqa: BLE001 — no secret or URL in output
+                queue.put_nowait({"kind": "error", "message":
+                                  f"Login check could not complete ({type(exc).__name__})"})
+
+        task = asyncio.create_task(work())
+        try:
+            while True:
+                event = await queue.get()
+                yield json.dumps(event, separators=(",", ":")) + "\n"
+                if event["kind"] in ("done", "error"):
+                    break
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(events(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store",
+                                      "X-Accel-Buffering": "no"})

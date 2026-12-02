@@ -161,6 +161,8 @@ class TargetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     base_url: str = Field(min_length=1, max_length=500)
+    success_url: str | None = Field(default=None, max_length=500)
+    success_text_regex: str | None = Field(default=None, max_length=200)
     scope: ScopeInput | None = None
     limits: LimitsInput | None = None
     checks: list[str] | None = Field(default=None, max_length=50)
@@ -199,6 +201,8 @@ class TargetUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     base_url: str | None = Field(default=None, min_length=1, max_length=500)
+    success_url: str | None = Field(default=None, max_length=500)
+    success_text_regex: str | None = Field(default=None, max_length=200)
     scope: ScopeInput | None = None
     limits: LimitsInput | None = None
     checks: list[str] | None = Field(default=None, max_length=50)
@@ -229,6 +233,8 @@ class TargetNormalized(BaseModel):
     name: str
     description: str | None
     base_url: str
+    success_url: str | None = None
+    success_text_regex: str | None = None
     scope: ScopePolicyOut
     limits: Limits
     checks: list[str] | None
@@ -270,6 +276,8 @@ class TargetRead(BaseModel):
     name: str
     description: str | None
     base_url: str
+    success_url: str | None = None
+    success_text_regex: str | None = None
     scope: ScopePolicyOut
     scope_summary: list[str]
     limits: Limits
@@ -483,6 +491,41 @@ class PreflightResult(BaseModel):
     final_url: str | None
     blocked_reason: str | None
     resolved_ips: list[str]
+    elapsed_ms: int
+
+
+class LoginValidationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    authorization_confirmed: bool = False
+    login_url: str | None = Field(default=None, max_length=500)
+    success_url: str | None = Field(default=None, max_length=500)
+    success_text_regex: str | None = Field(default=None, max_length=200)
+
+    @field_validator("login_url", "success_url", "success_text_regex")
+    @classmethod
+    def _trim_login_url(cls, value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
+
+
+class AccountLoginValidation(BaseModel):
+    label: str
+    established: bool
+    detail: str
+    requests: int
+    elapsed_ms: int
+    final_host: str | None = None
+    application_verified: bool = False
+    success_url_reached: bool | None = None
+    success_text_matched: bool | None = None
+    probe_detail: str | None = None
+
+
+class LoginValidationResponse(BaseModel):
+    ok: bool
+    login_url: str | None
+    success_url: str | None = None
+    success_text_regex: str | None = None
+    accounts: list[AccountLoginValidation]
     elapsed_ms: int
 
 
