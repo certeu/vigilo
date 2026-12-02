@@ -161,6 +161,8 @@ class TargetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     base_url: str = Field(min_length=1, max_length=500)
+    success_url: str | None = Field(default=None, max_length=500)
+    success_text_regex: str | None = Field(default=None, max_length=200)
     scope: ScopeInput | None = None
     limits: LimitsInput | None = None
     checks: list[str] | None = Field(default=None, max_length=50)
@@ -199,6 +201,8 @@ class TargetUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     base_url: str | None = Field(default=None, min_length=1, max_length=500)
+    success_url: str | None = Field(default=None, max_length=500)
+    success_text_regex: str | None = Field(default=None, max_length=200)
     scope: ScopeInput | None = None
     limits: LimitsInput | None = None
     checks: list[str] | None = Field(default=None, max_length=50)
@@ -229,6 +233,8 @@ class TargetNormalized(BaseModel):
     name: str
     description: str | None
     base_url: str
+    success_url: str | None = None
+    success_text_regex: str | None = None
     scope: ScopePolicyOut
     limits: Limits
     checks: list[str] | None

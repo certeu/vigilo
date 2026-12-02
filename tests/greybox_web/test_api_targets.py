@@ -117,7 +117,8 @@ class TestCreate:
         assert t["checks"] == ["headers.security", "cors.policy"]
         assert t["credential"] is None and t["accounts"] == [] \
             and t["last_run"] is None and t["archived"] is False
-        assert set(t) == {"id", "owner_id", "name", "description", "base_url", "scope",
+        assert set(t) == {"id", "owner_id", "name", "description", "base_url",
+                          "success_url", "success_text_regex", "scope",
                           "scope_summary", "limits", "checks", "credential", "accounts",
                           "egress_proxy_id", "model_backend", "model",
                           "assessment_mode", "capabilities",
@@ -288,6 +289,42 @@ class TestCreate:
 
 
 class TestValidate:
+    async def test_login_check_settings_validate_and_persist(self, client, user_token):
+        body = target_body(success_url="/dashboard", success_text_regex="Welcome|Dashboard")
+        preview = await client.post("/greybox/targets/validate", headers=h(user_token), json=body)
+        assert preview.status_code == 200
+        assert preview.json()["normalized"]["success_url"] == TARGET_URL + "dashboard"
+
+        created = await client.post("/greybox/targets", headers=h(user_token), json=body)
+        assert created.status_code == 201, created.text
+        target = created.json()
+        assert target["success_url"] == TARGET_URL + "dashboard"
+        assert target["success_text_regex"] == "Welcome|Dashboard"
+
+        updated = await client.patch(f"/greybox/targets/{target['id']}",
+                                     headers=h(user_token),
+                                     json={"success_url": "/account", "success_text_regex": "Account"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["success_url"] == TARGET_URL + "account"
+        assert updated.json()["success_text_regex"] == "Account"
+
+        cleared = await client.patch(f"/greybox/targets/{target['id']}",
+                                     headers=h(user_token),
+                                     json={"success_url": None, "success_text_regex": None})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["success_url"] is None
+        assert cleared.json()["success_text_regex"] is None
+
+    async def test_login_check_settings_require_in_scope_url_and_valid_regex(self, client, user_token):
+        for values, field in [
+            ({"success_url": "https://outside.example/dashboard"}, "success_url"),
+            ({"success_text_regex": "Dashboard"}, "success_text_regex"),
+            ({"success_url": "/dashboard", "success_text_regex": "["}, "success_text_regex"),
+        ]:
+            response = await client.post("/greybox/targets", headers=h(user_token),
+                                         json=target_body(**values))
+            assert ("body", field) in _locs(response)
+
     async def test_valid(self, client, user_token):
         r = await client.post("/greybox/targets/validate", headers=h(user_token),
                               json=target_body(scope={"excluded_paths": ["/logout"]}))

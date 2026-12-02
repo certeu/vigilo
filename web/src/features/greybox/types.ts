@@ -113,6 +113,8 @@ export interface TargetCreate {
   name: string;
   description?: string | null;
   base_url: string;
+  success_url?: string | null;
+  success_text_regex?: string | null;
   scope?: Partial<ScopePolicy>;
   limits?: Partial<Limits>;
   /** null (or omitted) = server defaults; see TargetRead.checks. */

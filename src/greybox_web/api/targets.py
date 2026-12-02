@@ -103,6 +103,8 @@ async def evaluate(session: AsyncSession, owner_id: uuid.UUID, *, name: str,
                    description: str | None, base_url: str, scope: dict[str, Any] | None,
                    limits: dict[str, Any] | None, checks: list[str] | None,
                    credential_id: uuid.UUID | None,
+                   success_url: str | None = None,
+                   success_text_regex: str | None = None,
                    account_ids: list[uuid.UUID] | None = None,
                    egress_proxy_id: uuid.UUID | None = None,
                    model_backend: str | None = "", model: str | None = "",
@@ -130,6 +132,20 @@ async def evaluate(session: AsyncSession, owner_id: uuid.UUID, *, name: str,
     if mode != modes.WEB:
         warnings.append(f"{mode} assessment: the web checks and the browser are not "
                         "used; discovery and inventory tools apply instead.")
+
+    success_url = urljoin(base, success_url.strip()) if base and success_url and success_url.strip() else None
+    success_text_regex = success_text_regex.strip() if success_text_regex else None
+    if success_text_regex and not success_url:
+        errors.append(FieldError(("success_text_regex",),
+                                 "Set a successful login URL before adding a page text regex"))
+    if success_text_regex:
+        try:
+            regex.compile(success_text_regex)
+        except regex.error as exc:
+            errors.append(FieldError(("success_text_regex",), f"Invalid regex: {exc}"))
+    if success_url and policy and not policy.check_url(success_url).allowed:
+        errors.append(FieldError(("success_url",),
+                                 "Successful login URL must be within the authorised scope"))
 
     if checks is not None:
         seen: list[str] = []
@@ -211,6 +227,7 @@ async def evaluate(session: AsyncSession, owner_id: uuid.UUID, *, name: str,
 
     normalized = TargetNormalized(
         name=name, description=description, base_url=base,
+        success_url=success_url, success_text_regex=success_text_regex,
         scope=ScopePolicyOut(**policy.to_dict()), limits=merged_limits, checks=checks,
         credential_id=credential_id, account_ids=accounts,
         egress_proxy_id=egress_proxy_id,
@@ -308,6 +325,7 @@ async def validate_target(
     ev = await evaluate(
         session, user.id, name=data.name, description=data.description,
         base_url=data.base_url,
+        success_url=data.success_url, success_text_regex=data.success_text_regex,
         scope=data.scope.model_dump(exclude_none=True) if data.scope else None,
         limits=data.limits.model_dump(exclude_none=True) if data.limits else None,
         checks=data.checks, credential_id=data.credential_id,
@@ -334,6 +352,7 @@ async def create_target(
     ev = await evaluate(
         session, user.id, name=payload.name, description=payload.description,
         base_url=payload.base_url,
+        success_url=payload.success_url, success_text_regex=payload.success_text_regex,
         scope=payload.scope.model_dump(exclude_none=True) if payload.scope else None,
         limits=payload.limits.model_dump(exclude_none=True) if payload.limits else None,
         checks=payload.checks, credential_id=payload.credential_id,
@@ -347,6 +366,7 @@ async def create_target(
     n = ev.normalized
     target = GreyboxTarget(
         owner_id=user.id, name=n.name, description=n.description, base_url=n.base_url,
+        success_url=n.success_url, success_text_regex=n.success_text_regex,
         scope=n.scope.model_dump(), limits=n.limits.model_dump(), checks=n.checks,
         credential_id=n.credential_id, account_ids=n.account_ids,
         egress_proxy_id=n.egress_proxy_id,
@@ -487,6 +507,8 @@ async def update_target(
     ev = await evaluate(
         session, target.owner_id, name=pick("name", target.name), description=description,
         base_url=pick("base_url", target.base_url), scope=scope, limits=limits,
+        success_url=(payload.success_url if "success_url" in sent else target.success_url),
+        success_text_regex=(payload.success_text_regex if "success_text_regex" in sent else target.success_text_regex),
         checks=checks,
         credential_id=payload.credential_id if cred_changed else None,
         account_ids=payload.account_ids if acct_changed else None,
@@ -508,9 +530,8 @@ async def update_target(
     target.description = n.description
     target.base_url = n.base_url
     target.scope = n.scope.model_dump()
-    if target.success_url and not ev.policy.check_url(target.success_url).allowed:
-        target.success_url = None
-        target.success_text_regex = None
+    target.success_url = n.success_url
+    target.success_text_regex = n.success_text_regex
     target.limits = n.limits.model_dump()
     target.checks = n.checks
     if sent & {"model", "model_backend"}:

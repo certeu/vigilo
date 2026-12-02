@@ -418,7 +418,7 @@ export function TargetDetail() {
                     <input id={`${tabsId}-login-pattern`} className="field mono" value={loginSuccessTextRegex}
                       onChange={(e) => setLoginSuccessTextRegex(e.target.value)} placeholder="Welcome|Dashboard" />
                     <p className="mt-1 text-xs text-slate">Matched against rendered visible text on the successful login page. A match adds confidence but does not replace the session check.</p>
-                    <button type="button" className="btn-ghost mt-3 disabled:opacity-60"
+                    <button type="button" className="btn-primary mt-3 disabled:opacity-60"
                       disabled={!authorized || loginBusy || !!active || !target.accounts?.length}
                       onClick={checkLogin}>
                       {loginBusy ? "Checking logins…" : "Validate login"}
