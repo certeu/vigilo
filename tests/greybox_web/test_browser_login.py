@@ -83,6 +83,35 @@ async def token_only_authenticate(request: Request):
     return HTMLResponse("Invalid credentials", status_code=401)
 
 
+async def sticky_app(request: Request):
+    return HTMLResponse("""<html><body><script>
+      if (location.search.includes('code=ok')) {
+        fetch('/token', {method:'POST'}).then(r => r.json()).then(t =>
+          fetch('/api/me', {headers:{Authorization:'Bearer ' + t.access_token}})
+        ).then(r => {
+          if (r.ok) localStorage.setItem('signedIn', 'yes');
+          document.body.textContent = r.ok ? 'Workspace' : 'Login failed';
+        });
+      } else if (localStorage.getItem('signedIn') === 'yes') {
+        document.body.textContent = 'Workspace';
+      } else { location.href = '/sticky-auth'; }
+    </script></body></html>""")
+
+
+async def sticky_form(request: Request):
+    return HTMLResponse("""<html><body><form method="post"
+      action="/sticky-authenticate"><input name="username">
+      <input name="password" type="password"><input type="submit" value="Sign in">
+      </form></body></html>""")
+
+
+async def sticky_authenticate(request: Request):
+    data = await request.form()
+    if data.get("username") == "tester" and data.get("password") == "test-password":
+        return RedirectResponse("/sticky?code=ok", status_code=302)
+    return HTMLResponse("Invalid credentials", status_code=401)
+
+
 @pytest.fixture
 def oidc_app():
     import uvicorn
@@ -93,6 +122,8 @@ def oidc_app():
         Route("/token-only", token_only_app),
         Route("/token-only-auth", token_only_form),
         Route("/token-only-authenticate", token_only_authenticate, methods=["POST"]),
+        Route("/sticky", sticky_app), Route("/sticky-auth", sticky_form),
+        Route("/sticky-authenticate", sticky_authenticate, methods=["POST"]),
         Route("/realms/test/protocol/openid-connect/token", token,
               methods=["POST"])])
     server = uvicorn.Server(uvicorn.Config(service, host="127.0.0.1", port=0,
@@ -151,6 +182,51 @@ async def test_browser_login_accepts_oidc_token_without_immediate_app_api_call(o
                                                    session="tester")
         assert response.status == 200
         assert TOKEN not in str(result)
+    finally:
+        await browser.close_run(ctx.run_id)
+        await client.aclose()
+
+
+async def test_repeat_login_without_form_preserves_existing_session(oidc_app):
+    _, scope, errors = build_scope(oidc_app, {}, PolicyContext(allow_private=True))
+    assert not errors
+    client = GuardedHttpClient(scope=scope, budget=Budget(160, 90),
+        policy=NetPolicy(allow_private=True), rate_limit_rps=100)
+    secret = {"user": "tester", "password": "test-password", "body": "browser",
+              "login_url": oidc_app + "sticky"}
+    ctx = ToolContext(http=client.bind("auth.login"), base_url=oidc_app,
+        scope=scope, limits={}, params={"url": oidc_app, "account": "tester"},
+        account_credentials=lambda _: secret, run_id="browser-login-repeat")
+    try:
+        first = await auth.login(ctx)
+        assert first.counts["established"] == 1, first.summary
+        assert {s["label"] for s in client.sessions()} == {"tester"}
+        second = await auth.login(ctx)
+        assert "no password form appeared" in second.summary
+        assert {s["label"] for s in client.sessions()} == {"tester"}
+        response = await client.bind("verify").get(oidc_app + "api/me",
+                                                   session="tester")
+        assert response.status == 200
+        assert TOKEN not in str(second)
+    finally:
+        await browser.close_run(ctx.run_id)
+        await client.aclose()
+
+
+async def test_browser_login_uses_configured_screen_when_work_order_has_no_url(oidc_app):
+    _, scope, errors = build_scope(oidc_app, {}, PolicyContext(allow_private=True))
+    assert not errors
+    client = GuardedHttpClient(scope=scope, budget=Budget(100, 60),
+        policy=NetPolicy(allow_private=True), rate_limit_rps=100)
+    secret = {"user": "tester", "password": "test-password", "body": "browser",
+              "login_url": oidc_app + "sticky"}
+    ctx = ToolContext(http=client.bind("auth.login"), base_url=oidc_app,
+        scope=scope, limits={}, params={"account": "tester"},
+        account_credentials=lambda _: secret, run_id="browser-login-no-url")
+    try:
+        result = await auth.login(ctx)
+        assert result.counts["established"] == 1, result.summary
+        assert {s["label"] for s in client.sessions()} == {"tester"}
     finally:
         await browser.close_run(ctx.run_id)
         await client.aclose()

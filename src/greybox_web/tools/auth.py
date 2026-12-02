@@ -290,7 +290,9 @@ async def login(ctx: ToolContext) -> ToolResult:
     """Establish a session for one of the target's login accounts: send the login
     form, and on success register the session's cookies for every later tool of
     this run. Not a finding — an instrument (the account came from the operator)."""
-    url = ctx.params["url"]
+    # The account's configured login URL takes precedence below. A planner
+    # retry without a URL should still reach that configured login screen.
+    url = str(ctx.params.get("url") or ctx.base_url)
     label = str(ctx.params.get("account") or "")
     if not ctx.scope.allow_auth_testing:            # the narrowing still applies
         return ToolResult(

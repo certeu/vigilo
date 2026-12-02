@@ -807,6 +807,10 @@ async def login_account(ctx: ToolContext, label: str, secret: dict[str, Any]
         return ToolResult(summary=f"browser login for {label}: browser unavailable",
                           counts={"established": 0})
     redaction.register_secret(str(secret["password"]))
+    # A repeat login can open an already-authenticated browser context. If no
+    # password form appears, this attempt has not disproved the existing session.
+    # Keep it for subsequent tools (or an explicit session freshness check).
+    had_session = label in {s.get("label") for s in ctx.http.sessions()}
     call = _Call()
     capture: dict[str, Any] = {"label": label, "enabled": False}
     page, identity = await _page(ctx, call, login_identity=label,
@@ -877,7 +881,7 @@ async def login_account(ctx: ToolContext, label: str, secret: dict[str, Any]
                        "blocked": len(call.blocked)})])
     finally:
         await _close_page(page, ctx, identity)
-        if not established:
+        if not established and not had_session:
             ctx.http.discard_session(label)
             ctx.http.forget_jar(label)
             await session_for(ctx).discard(label)
