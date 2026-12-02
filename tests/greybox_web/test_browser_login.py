@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import time
 import json
+from dataclasses import replace
 
 import pytest
 from starlette.applications import Starlette
@@ -65,7 +66,12 @@ async def token_only_app(request: Request):
     return HTMLResponse("""<html><body><script>
       if (location.search.includes('code=ok')) {
         fetch('/realms/test/protocol/openid-connect/token', {method:'POST'})
-          .then(r => r.json()).then(() => {document.body.textContent = 'Workspace';});
+          .then(r => r.json()).then(() => {
+            localStorage.setItem('tokenOnlySignedIn', 'yes');
+            document.body.textContent = 'Workspace';
+          });
+      } else if (localStorage.getItem('tokenOnlySignedIn') === 'yes') {
+        document.body.textContent = 'Workspace';
       } else { location.href = '/token-only-auth'; }
     </script></body></html>""")
 
@@ -178,6 +184,7 @@ async def test_browser_login_accepts_oidc_token_without_immediate_app_api_call(o
     try:
         result = await auth.login(ctx)
         assert result.counts["established"] == 1, result.summary
+        assert "application access unverified" in result.summary
         response = await client.bind("verify").get(oidc_app + "api/me",
                                                    session="tester")
         assert response.status == 200
@@ -207,6 +214,14 @@ async def test_repeat_login_without_form_preserves_existing_session(oidc_app):
         response = await client.bind("verify").get(oidc_app + "api/me",
                                                    session="tester")
         assert response.status == 200
+        fresh = await auth.session_recover(replace(ctx, params={
+            "account": "tester", "probe_url": oidc_app + "sticky",
+            "browser_probe": True, "success_text_regex": "Workspace"}))
+        assert fresh.counts["usable"] == 1
+        missing_marker = await auth.session_recover(replace(ctx, params={
+            "account": "tester", "probe_url": oidc_app + "sticky",
+            "browser_probe": True, "success_text_regex": "NeverShown"}))
+        assert missing_marker.counts["usable"] == 0
         assert TOKEN not in str(second)
     finally:
         await browser.close_run(ctx.run_id)
@@ -320,3 +335,74 @@ async def test_login_validation_stream_reports_steps_and_result(
     error_events = [json.loads(line) for line in blocked.text.splitlines()]
     assert error_events[-1] == {
         "kind": "error", "message": "The login screen is outside the target scope"}
+
+
+async def test_success_url_verifies_session_and_is_saved_for_future_runs(
+        oidc_app, client, user_token):
+    credential = await client.post("/credentials", headers=h(user_token), json={
+        "kind": "login_account", "label": "tester",
+        "secret": json.dumps({"user": "tester", "password": "test-password",
+                              "body": "browser", "login_url": oidc_app + "sticky"})})
+    assert credential.status_code == 201
+    target = await create_target(client, user_token, base_url=oidc_app,
+                                 account_ids=[credential.json()["id"]])
+    endpoint = f"/greybox/targets/{target['id']}/validate-login"
+    outside = await client.post(endpoint, headers=h(user_token), json={
+        "authorization_confirmed": True,
+        "success_url": "https://outside.example/dashboard"})
+    assert outside.status_code == 422
+    invalid = await client.post(endpoint, headers=h(user_token), json={
+        "authorization_confirmed": True,
+        "success_url": "/sticky", "success_text_regex": "["})
+    assert invalid.status_code == 422
+    response = await client.post(endpoint, headers=h(user_token), json={
+        "authorization_confirmed": True, "success_url": "/sticky",
+        "success_text_regex": "Workspace"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["accounts"][0]["application_verified"] is True
+    assert body["accounts"][0]["success_url_reached"] is True
+    assert body["accounts"][0]["success_text_matched"] is True
+    assert body["success_url"] == oidc_app + "sticky"
+    saved = await client.get(f"/greybox/targets/{target['id']}", headers=h(user_token))
+    assert saved.json()["success_url"] == oidc_app + "sticky"
+    assert saved.json()["success_text_regex"] == "Workspace"
+
+    mismatch_target = await create_target(client, user_token, base_url=oidc_app,
+                                         account_ids=[credential.json()["id"]])
+    mismatch = await client.post(
+        f"/greybox/targets/{mismatch_target['id']}/validate-login",
+        headers=h(user_token), json={"authorization_confirmed": True,
+                                     "success_url": "/sticky",
+                                     "success_text_regex": "NeverShown"})
+    assert mismatch.status_code == 200, mismatch.text
+    assert mismatch.json()["ok"] is False
+    assert mismatch.json()["accounts"][0]["success_text_matched"] is False
+    unsaved = await client.get(f"/greybox/targets/{mismatch_target['id']}",
+                               headers=h(user_token))
+    assert unsaved.json()["success_url"] is None
+
+
+async def test_public_spa_page_does_not_verify_login_without_protected_request(
+        oidc_app, client, user_token):
+    credential = await client.post("/credentials", headers=h(user_token), json={
+        "kind": "login_account", "label": "tester",
+        "secret": json.dumps({"user": "tester", "password": "test-password",
+                              "body": "browser", "login_url": oidc_app + "token-only"})})
+    assert credential.status_code == 201
+    target = await create_target(client, user_token, base_url=oidc_app,
+                                 account_ids=[credential.json()["id"]])
+    response = await client.post(
+        f"/greybox/targets/{target['id']}/validate-login", headers=h(user_token),
+        json={"authorization_confirmed": True, "success_url": "/token-only",
+              "success_text_regex": "Workspace"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is False
+    assert body["accounts"][0]["established"] is True
+    assert body["accounts"][0]["success_url_reached"] is True
+    assert body["accounts"][0]["success_text_matched"] is True
+    assert body["accounts"][0]["application_verified"] is False
+    saved = await client.get(f"/greybox/targets/{target['id']}", headers=h(user_token))
+    assert saved.json()["success_url"] is None
