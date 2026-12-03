@@ -47,7 +47,7 @@ from src.greybox_web.exploration.knowledge import (
 )
 from src.greybox_web.exploration import messages as opmsg
 from src.greybox_web.exploration.proposer import LlmProposer
-from src.greybox_web.graph import GraphStats, GraphTx, url_keys
+from src.greybox_web.graph import GraphStats, GraphTx, is_framework_param, url_keys
 from src.greybox_web.models import (
     GB_CANCELLING,
     GB_CANCELLED,
@@ -106,7 +106,7 @@ MAX_IDLE_GATES = 500                # explorer idle gates per run (loop bound)
 MAX_MODEL_FAILURES = 3              # consecutive failed model cycles (nothing in flight) that end the run
 EMPTY_ROUNDS_TO_COMPLETE = 3        # consecutive fresh idle cycles admitting no work that end the run
 GRACE_MARGIN_S = 30.0               # idle-gate wait = model timeout x attempts + this
-GRACE_CAP_S = 600.0
+GRACE_CAP_S = 1200.0
 from src.greybox_web.modelsel import NO_MODEL_MESSAGE  # noqa: E402
 POLL_S = 0.25                       # cross-process fallback for hints (in-process: wakeup)
 PLANNER_EVENT_KINDS = ("observation.recorded", "finding.created", "finding.verified",
@@ -2195,12 +2195,16 @@ async def _project(factory, run_id: uuid.UUID, r: WODone, stats: GraphStats
             if endpoint is None:
                 continue
             for p in (page.params or url_query_params(page.url)):
+                if is_framework_param(p.location, p.name):
+                    continue
                 await gtx.param_asset(endpoint, p.location, p.name, data=p.data)
             for link in page.links:
                 linked = await gtx.url_assets(link, scope)
                 if linked is None or linked.id == endpoint.id:
                     continue
                 for p in url_query_params(link):
+                    if is_framework_param(p.location, p.name):
+                        continue
                     await gtx.param_asset(linked, p.location, p.name, data=p.data)
                 await gtx.asset_edge(endpoint, linked, "links_to")
             if page.redirect_to:

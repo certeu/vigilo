@@ -155,7 +155,10 @@ PROPOSAL_SCHEMA: dict[str, Any] = {
                            "title": {"type": "string"}},
             "required": ["tool", "params", "reason"]}},
         "correlations": {"type": "array", "maxItems": 8,
-                         "description": "Explicit evidence-backed semantic finding grouping decisions; never group by title, CWE, URL or severity alone.",
+                         "description": "Explicit evidence-backed semantic finding grouping decisions; never group by title, CWE, URL or severity alone. "
+                                        "params of finding.correlate / finding.merge: finding_ids, rationale, evidence_refs "
+                                        "(references such as 'finding:<id>', 'exchange:<id>', 'event:<seq>'), optional "
+                                        "canonical_issue_id and title; finding.split also takes canonical_issue_id.",
                          "items": {"type": "object", "properties": {
                              "action": {"type": "string", "enum": ["finding.correlate", "finding.merge", "finding.split", "finding.add_location"]},
                              "params": {"type": "object"}},

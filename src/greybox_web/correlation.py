@@ -435,11 +435,37 @@ def _finding_data(finding: GreyboxFinding) -> dict:
         "verification": finding.verification}
 
 
+def _checked_params(fn: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """The model's parameters for ``fn``, or a :class:`CorrelationError` naming what
+    is missing (extra keys are dropped). A malformed request is the model's mistake to correct, not
+    a crash: raised as a ``TypeError`` it aborted the whole planning cycle, dropping
+    every other action proposed with it."""
+    import inspect
+    sig = inspect.signature(fn)
+    accepted = {n for n, p in sig.parameters.items()
+                if p.kind is inspect.Parameter.KEYWORD_ONLY}
+    missing = sorted(n for n, p in sig.parameters.items()
+                     if p.kind is inspect.Parameter.KEYWORD_ONLY
+                     and p.default is inspect.Parameter.empty and n not in params)
+    if missing:
+        raise CorrelationError(f"{fn.__name__}: missing {', '.join(missing)}")
+    # extra keys the model added are ignored rather than fatal
+    params = {k: v for k, v in params.items() if k in accepted}
+    return params
+
+
 async def apply_agent_action(session: AsyncSession, run_id: uuid.UUID, action: str,
                              params: Mapping[str, Any]) -> dict:
     """Direct explorer proposer boundary for explicit ``finding.*`` tool calls."""
     clean = action.removeprefix("finding.")
     params = dict(params)
+    if not str(params.get("idempotency_key") or "").strip():
+        # only there so the same decision is not applied twice: derive it from the
+        # decision itself when the model did not supply one
+        import hashlib
+        digest = hashlib.sha256(json.dumps([clean, params], sort_keys=True,
+                                           default=str).encode()).hexdigest()[:24]
+        params["idempotency_key"] = f"agent:{clean}:{digest}"
     for key in ("canonical_issue_id", "finding_id"):
         if params.get(key) is not None:
             try:
@@ -450,13 +476,13 @@ async def apply_agent_action(session: AsyncSession, run_id: uuid.UUID, action: s
         return await inspect_issue(session, run_id,
             canonical_issue_id=params.get("canonical_issue_id"), finding_id=params.get("finding_id"))
     if clean in {"correlate", "merge"}:
-        issue = await correlate_findings(session, run_id, **params)
+        issue = await correlate_findings(session, run_id, **_checked_params(correlate_findings, params))
         return await inspect_issue(session, run_id, canonical_issue_id=issue.id)
     if clean == "split":
-        issue = await split_findings(session, run_id, **params)
+        issue = await split_findings(session, run_id, **_checked_params(split_findings, params))
         return await inspect_issue(session, run_id, canonical_issue_id=issue.id)
     if clean == "add_location":
-        row = await add_location(session, run_id, **params)
+        row = await add_location(session, run_id, **_checked_params(add_location, params))
         return {"observation_id": str(row.id), "canonical_issue_id": str(row.issue_id)}
     raise CorrelationError(f"unknown finding action: {action}")
 

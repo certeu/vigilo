@@ -125,7 +125,9 @@ class Settings(BaseSettings):
     # src/webapi/engine); only the per-run bounds live here.
     greybox_agent_max_calls: int = 300         # enforced per run
     greybox_agent_max_tokens: int = 6_000_000  # enforced per run (input + output)
-    greybox_agent_timeout_s: int = 60
+    # Per model call. Gateways answering a large knowledge snapshot can take minutes;
+    # 300 s x the retries still fits the supervisor's idle-gate cap (GRACE_CAP_S).
+    greybox_agent_timeout_s: int = 300
 
     @field_validator("greybox_executor")
     @classmethod

@@ -2,7 +2,10 @@
 import { useMemo, useState } from "react";
 import type { AssetKind, AssetNode } from "../types";
 import { groupLabel } from "../assetClass";
-import { assetVisual, displayService, endpointMethod, endpointPath, filterAssets, hiddenStaticIds, NO_ASSET_FILTERS, owningService, parentMap, serviceSurface, staticGroups, VISUAL_STYLE, type AssetFilters, type AssetGraphState, type AssetStateFilter } from "./model";
+import {
+  assetVisual, displayService, endpointMethod, endpointPath, endpointStatusCodes, filterAssets, foundByLabels, hiddenFoldedIds, NO_ASSET_FILTERS, notFoundPaths, owningService,
+  parentMap, serviceSurface, staticGroups, VISUAL_STYLE, type AssetFilters, type AssetGraphState, type AssetStateFilter,
+} from "./model";
 import { RiskBadge } from "./SurfacePanel";
 
 const PAGE = 200;
@@ -16,13 +19,15 @@ export function assetTitle(n: AssetNode): string {
   return n.kind === "service" ? displayService(n.label) : n.label;
 }
 
-export function AssetsTable({ graph, selected, onOpen, showStatic = false }: { graph: AssetGraphState; selected: string | null; onOpen: (id: string) => void; showStatic?: boolean }) {
+export function AssetsTable({ graph, selected, onOpen, showStatic = false, showNotFound = false }: { graph: AssetGraphState; selected: string | null; onOpen: (id: string) => void; showStatic?: boolean; showNotFound?: boolean }) {
   const [filters, setFilters] = useState<AssetFilters>(NO_ASSET_FILTERS);
   const [limit, setLimit] = useState(PAGE);
   const parents = useMemo(() => parentMap(graph), [graph]);
-  const rows = useMemo(() => filterAssets(graph.nodes.values(), { ...filters, showStatic }), [graph.nodes, filters, showStatic]);
+  const rows = useMemo(() => filterAssets(graph.nodes.values(), { ...filters, showStatic, showNotFound }), [graph.nodes, filters, showStatic, showNotFound]);
   const hiddenGroups = useMemo(() => (showStatic ? [] : staticGroups(graph.nodes.values())), [graph.nodes, showStatic]);
   const hiddenFiles = hiddenGroups.reduce((n, g) => n + g.files, 0);
+  const hiddenNotFound = useMemo(() => (showNotFound ? [] : notFoundPaths(graph.nodes.values())), [graph.nodes, showNotFound]);
+  const hiddenCount = useMemo(() => hiddenFoldedIds(graph.nodes.values(), { showStatic, showNotFound }).size, [graph.nodes, showStatic, showNotFound]);
   const set = (p: Partial<AssetFilters>) => {
     setFilters((f) => ({ ...f, ...p }));
     setLimit(PAGE);
@@ -49,13 +54,20 @@ export function AssetsTable({ graph, selected, onOpen, showStatic = false }: { g
           <input type="search" className="w-52 rounded border border-line bg-surface px-2 py-1 text-ink" value={filters.query} onChange={(e) => set({ query: e.target.value })} placeholder="path, host, parameter" />
         </label>
         {filtering && <button type="button" className="text-accent hover:underline" onClick={() => { setFilters(NO_ASSET_FILTERS); setLimit(PAGE); }}>Clear filters</button>}
-        <span className="ml-auto tabular-nums text-slate" role="status">{rows.length} of {graph.nodes.size - (showStatic ? 0 : hiddenStaticCount(graph))} assets</span>
+        <span className="ml-auto tabular-nums text-slate" role="status">{rows.length} of {graph.nodes.size - hiddenCount} assets</span>
       </div>
       {hiddenFiles > 0 && (
         <p className="border-b border-line bg-canvas px-3 py-1.5 text-xs text-slate" role="note">
           {hiddenFiles} static asset{hiddenFiles === 1 ? "" : "s"} hidden:{" "}
           {hiddenGroups.slice(0, 4).map((g) => groupLabel(g.prefix, g.files, g.bytes)).join("; ")}
           {hiddenGroups.length > 4 ? `; ${hiddenGroups.length - 4} more groups` : ""}. Use “Show static assets” to list them.
+        </p>
+      )}
+      {hiddenNotFound.length > 0 && (
+        <p className="border-b border-line bg-canvas px-3 py-1.5 text-xs text-slate" role="note">
+          {hiddenNotFound.length} path{hiddenNotFound.length === 1 ? "" : "s"} hidden that only answered 404/410 (probed, nothing there):{" "}
+          <span className="mono">{hiddenNotFound.slice(0, 6).join(", ")}</span>
+          {hiddenNotFound.length > 6 ? `, ${hiddenNotFound.length - 6} more` : ""}. Use “Show not found” to list them.
         </p>
       )}
       <div className="min-h-0 flex-1 overflow-auto">
@@ -67,6 +79,8 @@ export function AssetsTable({ graph, selected, onOpen, showStatic = false }: { g
               <th scope="col" className="px-3 py-1.5 font-medium">Asset</th>
               <th scope="col" className="px-3 py-1.5 font-medium">Service</th>
               <th scope="col" className="px-3 py-1.5 font-medium">State</th>
+              <th scope="col" className="px-3 py-1.5 font-medium">Status</th>
+              <th scope="col" className="px-3 py-1.5 font-medium">Found by</th>
               <th scope="col" className="px-3 py-1.5 text-right font-medium">Findings</th>
               <th scope="col" className="px-3 py-1.5 font-medium">Risk</th>
             </tr>
@@ -75,6 +89,10 @@ export function AssetsTable({ graph, selected, onOpen, showStatic = false }: { g
             {rows.slice(0, limit).map((n) => {
               const v = VISUAL_STYLE[assetVisual(n)];
               const svc = n.kind === "service" ? null : owningService(n.id, graph.nodes, parents);
+              const codes = n.kind === "endpoint" ? endpointStatusCodes(n).join(", ") : "";
+              const foundBy = foundByLabels(n).join(", ");
+              const src: unknown = n.data?.source;
+              const sources = Array.isArray(src) ? src.map(String).join("\n") : "";
               return (
                 <tr key={n.id} className={`border-t border-line ${selected === n.id ? "bg-accent/5" : ""}`}>
                   <td className="px-3 py-1.5 capitalize text-slate">{n.kind}</td>
@@ -87,12 +105,14 @@ export function AssetsTable({ graph, selected, onOpen, showStatic = false }: { g
                   <td className="px-3 py-1.5">
                     <span className={`inline-flex items-center gap-1 rounded border px-1.5 text-[12px] font-semibold ${v.chip}`}><span aria-hidden="true">{v.glyph}</span>{v.label}</span>
                   </td>
+                  <td className="mono whitespace-nowrap px-3 py-1.5 text-[12px] tabular-nums text-slate">{codes}</td>
+                  <td className="max-w-[10rem] truncate px-3 py-1.5 text-slate" title={sources || foundBy}>{foundBy}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{n.finding_count || ""}</td>
                   <td className="px-3 py-1.5">{n.kind === "service" && <RiskBadge score={serviceSurface(n.data)?.riskScore ?? null} />}</td>
                 </tr>
               );
             })}
-            {rows.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-center text-slate">No assets match these filters.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={8} className="px-3 py-6 text-center text-slate">No assets match these filters.</td></tr>}
           </tbody>
         </table>
         {rows.length > limit && (
@@ -105,6 +125,3 @@ export function AssetsTable({ graph, selected, onOpen, showStatic = false }: { g
   );
 }
 
-function hiddenStaticCount(graph: AssetGraphState): number {
-  return hiddenStaticIds(graph.nodes.values()).size;
-}
