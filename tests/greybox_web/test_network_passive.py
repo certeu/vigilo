@@ -37,8 +37,7 @@ from src.greybox_web.planner import Planner, PlannerState
 from src.greybox_web.scope import ScopePolicy, build_scope
 from src.greybox_web.tools import AssetSpec, EdgeSpec, RecordedResponse, ToolContext
 from src.greybox_web.tools import discovery, netpassive
-from tests.greybox_web.conftest import FAST_LIMITS, create_target, h, run_worker_once, \
-    start_run
+from tests.greybox_web.conftest import FAST_LIMITS, _record_run, create_target, h, restored
 
 SECRET = "NETSECRET123"
 
@@ -47,16 +46,22 @@ SECRET = "NETSECRET123"
 
 
 @pytest.fixture
-async def net(client, user_token, session_maker, target_server):
-    """One full run against the synthetic target's /net/ pages."""
+async def net_passive_run(request, client, user_token, session_maker, target_server):
+    """One full run against the synthetic target's /net/ pages, recorded once per
+    session (see "recorded runs" in conftest)."""
+    rec = restored(request)
+    if rec is not None:
+        return rec
     t = await create_target(client, user_token, base_url=target_server.url + "net/",
                             limits=dict(FAST_LIMITS))
-    r = await start_run(client, user_token, t["id"], key=f"net-{uuid.uuid4().hex[:12]}")
-    assert r.status_code == 201, r.text
-    await run_worker_once(session_maker)
-    rid = r.json()["id"]
-    run = (await client.get(f"/greybox/runs/{rid}", headers=h(user_token))).json()
-    assert run["status"] == "succeeded", run.get("error_summary")
+    return await _record_run(request, client, user_token, session_maker, t, "net")
+
+
+@pytest.fixture
+async def net(client, user_token, session_maker, target_server, net_passive_run):
+    """The /net/ run and everything the tests read from it."""
+    run = net_passive_run["run"]
+    rid = run["id"]
     g = (await client.get(f"/greybox/runs/{rid}/graph/assets", headers=h(user_token))).json()
     x = (await client.get(f"/greybox/runs/{rid}/graph/exploration",
                           headers=h(user_token))).json()
