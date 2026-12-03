@@ -104,6 +104,15 @@ pipeline runs these stages:
 6. **Patch**: one fix branch per finding, re-verified against the harness.
 7. **Report**.
 
+A finished run opens on its report: what was found in the code and in the
+dependencies, how serious and how certain each issue is, whether it was demonstrated,
+and the proposed patch with whether the fix was verified. It is written for the
+developers who will fix the issues. The full markdown report, the patches and the
+proof scripts can be downloaded from the same page, and the report itself as a single
+HTML file to share with the code owners.
+
+![White-box report: summary, severity and confidence, proposed fixes](docs/images/whitebox-report.png)
+
 Agents coordinate through an append-only **findings ledger**, not by talking to each
 other. Presets: `vuln` (findings), `vuln_patch` (+ patches), `full` (+ supply-chain and
 integrity). Fix branches can be pushed to GitLab as merge requests; the token never

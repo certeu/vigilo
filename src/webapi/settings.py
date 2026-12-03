@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     # private-range deny for every host (never metadata/link-local/multicast/reserved).
     gitlab_allowed_hosts: str = ""
     repo_allow_private_hosts: bool = False
+    # Extra CA (PEM file) git trusts for repository hosts, on top of the system CAs:
+    # for an internal GitLab whose certificate an internal CA signed.
+    git_ca_bundle: str = ""
+    # Repository hosts git reaches directly, never through HTTP(S)_PROXY (an internal
+    # GitLab the outbound proxy refuses), comma-separated.
+    git_no_proxy_hosts: str = ""
 
     # Global pipeline defaults, seeded into admin_config on first boot (and then
     # editable in Admin -> Models & executor; per-repo overridable). Only values set
