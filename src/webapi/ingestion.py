@@ -31,6 +31,20 @@ def upload_tree_dir(uploads_dir: str, repo_id: str) -> str:
     return os.path.join(uploads_dir, repo_id)
 
 
+NO_UPLOADED_SOURCE = ("this repository has no uploaded source code: upload a .zip or "
+                      ".tar.gz archive (or a folder) to it before starting a scan")
+
+
+def upload_source_path(uploads_dir: str, repo_id: str) -> str | None:
+    """Where an upload repository's source is stored (the archive, else the
+    uncompressed folder), or None when nothing was uploaded."""
+    archive = upload_archive_path(uploads_dir, repo_id)
+    if os.path.isfile(archive):
+        return archive
+    tree = upload_tree_dir(uploads_dir, repo_id)
+    return tree if os.path.isdir(tree) else None
+
+
 def _is_appledouble(name: str) -> bool:
     """macOS AppleDouble sidecar (``._file``), added by a Mac's tar next to every file."""
     return name.rstrip("/").rsplit("/", 1)[-1].startswith("._")
@@ -454,8 +468,8 @@ def prepare_repo(
     os.makedirs(repo_dir, exist_ok=True)
     if source_type == "upload":
         # upload_path may be an archive file OR a directory (uncompressed upload).
-        if not upload_path:
-            raise ValueError("upload source requires upload_path")
+        if not upload_path or not os.path.exists(upload_path):
+            raise ValueError(NO_UPLOADED_SOURCE)
         if os.path.isdir(upload_path):
             copy_tree(upload_path, repo_dir)
         else:

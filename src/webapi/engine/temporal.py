@@ -96,11 +96,7 @@ class TemporalEngine:
             return build_vault(get_settings()).decrypt(cred.secret_enc)
 
     async def start(self, run: Run, job: Job, repo: Repository) -> None:
-        from src.webapi.ingestion import (
-            prepare_repo,
-            upload_archive_path,
-            upload_tree_dir,
-        )
+        from src.webapi.ingestion import prepare_repo, upload_source_path
         settings = get_settings()
         repo_dir = os.path.join(run.data_dir, "repo")
         os.makedirs(repo_dir, exist_ok=True)
@@ -112,9 +108,7 @@ class TemporalEngine:
         if repo.source_type == "gitlab" and repo.default_credential_id:
             token = await self._resolve_token(repo.default_credential_id, repo)
         if repo.source_type == "upload":
-            archive = upload_archive_path(settings.uploads_dir, str(repo.id))
-            tree = upload_tree_dir(settings.uploads_dir, str(repo.id))
-            upload_path = archive if os.path.isfile(archive) else tree
+            upload_path = upload_source_path(settings.uploads_dir, str(repo.id))
         run.status = RUN_PREPARING
         prepare_repo(
             source_type=repo.source_type, repo_dir=repo_dir,

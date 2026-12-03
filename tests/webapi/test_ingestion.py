@@ -175,6 +175,24 @@ class TestPrepareRepo:
         assert _git(repo_dir, "rev-list", "--count", "HEAD") == "2"
         assert "API_KEY=hunter2" in _git(repo_dir, "log", "-p")
 
+    def test_upload_repository_with_nothing_uploaded(self, tmp_path):
+        """No archive and no folder: a clear message, not 'not a .zip archive'."""
+        from src.webapi.ingestion import upload_source_path
+        assert upload_source_path(str(tmp_path), "f12423fe") is None
+        with pytest.raises(ValueError, match="no uploaded source code"):
+            prepare_repo(source_type="upload", repo_dir=str(tmp_path / "repo"),
+                         upload_path=None)
+        with pytest.raises(ValueError, match="no uploaded source code"):
+            prepare_repo(source_type="upload", repo_dir=str(tmp_path / "repo"),
+                         upload_path=str(tmp_path / "f12423fe"))
+
+    def test_upload_source_path_prefers_the_archive(self, tmp_path):
+        from src.webapi.ingestion import upload_source_path
+        (tmp_path / "r1").mkdir()
+        assert upload_source_path(str(tmp_path), "r1") == str(tmp_path / "r1")
+        _make_zip(tmp_path / "r1.zip", {"a.py": "x"})
+        assert upload_source_path(str(tmp_path), "r1") == str(tmp_path / "r1.zip")
+
     def test_marker_has_no_token(self, tmp_path):
         repo_dir = tmp_path / "repo"
         repo_dir.mkdir()
