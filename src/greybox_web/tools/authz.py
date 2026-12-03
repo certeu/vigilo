@@ -62,7 +62,11 @@ HINTS = [
 
 _OBJECT_LAST = re.compile(
     r"^[0-9]+$|^[0-9a-f]{8,}$|^[0-9a-f]{8}-[0-9a-f]{4}"
-    r"-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    r"-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    # prefixed ids (d-b2981a, doc-42, ord_8f2a1c): a short type prefix, then a hex
+    # run that contains a digit or a number of two digits or more ("sign-in",
+    # "re-add" and "page-2" stay words)
+    r"|^[a-z]{1,10}[-_](?=[0-9a-f]*[0-9])[0-9a-f]{4,}$|^[a-z]{1,10}[-_][0-9]{2,}$")
 
 
 def route_template(url: str) -> str:

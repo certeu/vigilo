@@ -352,6 +352,8 @@ export const api = {
   createInvitation: (email: string, role: string) =>
     request<Invitation & { accept_url: string; email_sent: boolean; email_error: string | null }>(
       "/invitations", { method: "POST", body: JSON.stringify({ email, role }) }),
+  invitationLink: (id: string) =>
+    request<{ accept_url: string }>(`/invitations/${id}/link`),
   revokeInvitation: (id: string) =>
     request<void>(`/invitations/${id}`, { method: "DELETE" }),
   acceptInvite: (token: string, password: string) =>
