@@ -184,28 +184,48 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Connects to a vetted address instead of resolving the host again (no DNS
-    rebinding between the check and the request); TLS still verifies the host name."""
+    rebinding between the check and the request); TLS still verifies the host name.
+    Tries the vetted addresses in order, as git does with ``http.curloptResolve``."""
 
-    def __init__(self, *args, pinned_ip: str, **kwargs):
+    def __init__(self, *args, pinned_ips: list[str], **kwargs):
         super().__init__(*args, **kwargs)
-        self._pinned_ip = pinned_ip
+        self._pinned_ips = pinned_ips
 
     def connect(self):
-        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout,
-                                        self.source_address)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        last: OSError | None = None
+        for ip in self._pinned_ips:
+            try:
+                sock = socket.create_connection((ip, self.port), self.timeout,
+                                                self.source_address)
+                break
+            except OSError as exc:
+                last = exc
+        else:
+            raise last or OSError("no vetted address")
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, host: str, port: int, ip: str, context: ssl.SSLContext | None = None):
+    def __init__(self, host: str, port: int, ips: list[str],
+                 context: ssl.SSLContext | None = None):
         super().__init__(context=context)
-        self._host, self._port, self._ip = host, port, ip
+        self._host, self._port, self._ips = host, port, ips
 
     def https_open(self, req):
         parts = urlsplit(req.full_url)
         if (parts.hostname or "").lower().rstrip(".") != self._host or (parts.port or 443) != self._port:
             raise urllib.error.URLError("request to a host that was not vetted")
-        return self.do_open(functools.partial(_PinnedHTTPSConnection, pinned_ip=self._ip),
+        # urllib's own do_open reads this attribute too; there is no public one for an
+        # HTTPS tunnel. Anything without a tunnel takes the pinned path below.
+        if req._tunnel_host:
+            # Through the proxy (CONNECT): the proxy resolves the host, as for git;
+            # TLS inside the tunnel still checks the host name and the CA bundle.
+            return self.do_open(http.client.HTTPSConnection, req, context=self._context)
+        return self.do_open(functools.partial(_PinnedHTTPSConnection, pinned_ips=self._ips),
                             req, context=self._context)
 
 
@@ -214,11 +234,25 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 Resolver = Callable[[str], tuple[str, int, list[str]]]
 
 
-def pinned_opener(api_base: str, resolve: Resolver, ca_bundle: str | None = None):
-    """An opener for the GitHub REST API at ``api_base``: the host is vetted with
-    ``resolve`` and every request goes to the vetted address. No proxy from the
-    environment, no redirects. ``ca_bundle`` (a PEM file) is trusted on top of the
-    system CAs, as git does with ``VIGILO_GIT_CA_BUNDLE``."""
+def _env_proxies_for(host: str, direct_hosts: frozenset[str]) -> dict[str, str]:
+    """The HTTPS proxy from the environment, if git would use it for ``host`` too:
+    not when ``no_proxy`` or ``VIGILO_GIT_NO_PROXY_HOSTS`` lists the host."""
+    env = urllib.request.getproxies_environment()
+    proxy = env.get("https")
+    if not proxy and (env.get("all") or "").lower().startswith("http://"):
+        proxy = env["all"]   # curl's ALL_PROXY fallback (urllib cannot do socks)
+    if not proxy or host in direct_hosts or urllib.request.proxy_bypass_environment(host):
+        return {}
+    return {"https": proxy}
+
+
+def pinned_opener(api_base: str, resolve: Resolver, ca_bundle: str | None = None,
+                  direct_hosts: frozenset[str] = frozenset()):
+    """An opener for the GitHub REST API at ``api_base`` only, with no redirects. The
+    host is vetted with ``resolve``. Like git, requests go through the HTTPS proxy
+    from the environment unless ``no_proxy`` or ``direct_hosts`` lists the host;
+    direct requests go to the vetted addresses. ``ca_bundle`` (a PEM file) is trusted
+    on top of the system CAs, as git does with ``VIGILO_GIT_CA_BUNDLE``."""
     try:
         host, port, ips = resolve(api_base)
     except ValueError as exc:
@@ -230,8 +264,8 @@ def pinned_opener(api_base: str, resolve: Resolver, ca_bundle: str | None = None
         except (OSError, ssl.SSLError):
             raise GitHubAppError(f"VIGILO_GIT_CA_BUNDLE {ca_bundle!r} could not be loaded") from None
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect,
-        _PinnedHTTPSHandler(host, port, ips[0], context=context))
+        urllib.request.ProxyHandler(_env_proxies_for(host, direct_hosts)), _NoRedirect,
+        _PinnedHTTPSHandler(host, port, ips, context=context))
 
 
 def _api_request(method: str, url: str, bearer: str, body: dict | None = None,
@@ -272,17 +306,21 @@ def _api_request(method: str, url: str, bearer: str, body: dict | None = None,
 
 
 def installation_token(secret: str, repo_url: str, opener=None,
-                       resolve: Resolver | None = None, ca_bundle: str | None = None) -> str:
+                       resolve: Resolver | None = None, ca_bundle: str | None = None,
+                       direct_hosts: frozenset[str] = frozenset()) -> str:
     """Mint an installation access token for ``repo_url`` with ``contents: read``,
     restricted to that one repository. Valid for at most one hour; not stored.
 
-    With ``resolve``, the API host is vetted first and pinned, and ``ca_bundle`` is
-    trusted (see :func:`pinned_opener`)."""
+    With ``resolve``, the API host is vetted first; ``ca_bundle`` and ``direct_hosts``
+    apply as for git (see :func:`pinned_opener`)."""
     cfg = parse_app_secret(secret)
     repo = parse_repo_url(repo_url)
     api = repo.api_base
     if opener is None and resolve is not None:
-        opener = pinned_opener(api, resolve, ca_bundle)
+        # VIGILO_GIT_NO_PROXY_HOSTS names git hosts; on github.com the API host differs.
+        if (urlsplit(repo.web_base).hostname or "") in direct_hosts:
+            direct_hosts = direct_hosts | {(urlsplit(api).hostname or "").lower()}
+        opener = pinned_opener(api, resolve, ca_bundle, direct_hosts)
     jwt = app_jwt(cfg)
     inst = cfg.installation_id
     if not inst:

@@ -41,11 +41,12 @@ class GitHubForge(Forge):
     def access_token(self, kind: str, secret: str, remote_url: str) -> str:
         if kind == GITHUB_APP_KIND:
             # Minting talks to the host's REST API before git ever runs: the API host
-            # gets the same SSRF policy as git (vetted, pinned, no redirects) and
-            # trusts the same extra CA.
-            from src.webapi.ingestion import resolve_git_host
+            # gets the same host policy, CA bundle and proxy rules as git.
+            from src.webapi.ingestion import _csv_hosts, resolve_git_host
             from src.webapi.settings import get_settings
+            settings = get_settings()
             return github_app.installation_token(
                 secret, remote_url, resolve=resolve_git_host,
-                ca_bundle=get_settings().git_ca_bundle or None)
+                ca_bundle=settings.git_ca_bundle or None,
+                direct_hosts=frozenset(_csv_hosts(settings.git_no_proxy_hosts)))
         return secret

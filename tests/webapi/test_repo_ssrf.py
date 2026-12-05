@@ -160,23 +160,47 @@ def test_github_forge_mints_with_the_git_host_policy(monkeypatch):
                         lambda secret, url, **kw: seen.update(kw) or "t")
     assert get_forge("github").access_token("github_app", "{}", "https://ghe.example/a/b") == "t"
     assert seen["resolve"] is ingestion.resolve_git_host and seen["ca_bundle"] is None
-    _set(monkeypatch, git_ca_bundle="/etc/vigilo/internal-ca.pem")
+    assert seen["direct_hosts"] == frozenset()
+    _set(monkeypatch, git_ca_bundle="/etc/vigilo/internal-ca.pem", git_no_proxy_hosts=" GHE.example ")
     get_forge("github").access_token("github_app", "{}", "https://ghe.example/a/b")
     assert seen["ca_bundle"] == "/etc/vigilo/internal-ca.pem"
+    assert seen["direct_hosts"] == frozenset({"ghe.example"})
 
 
-def test_github_app_requests_go_to_the_vetted_address(monkeypatch):
-    """No second DNS lookup (rebinding) and no proxy from the environment; TLS still
-    checks the host name."""
+_PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy")
+
+
+@pytest.fixture
+def no_env_proxy(monkeypatch):
+    """Start from no proxy settings: urllib prefers lowercase variables, so a
+    developer's or CI's own ``https_proxy`` / ``no_proxy`` would otherwise win."""
+    for var in _PROXY_VARS:
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+def _proxies_of(opener):
+    import urllib.request
+    return {k: v for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)
+            for k, v in h.proxies.items()}
+
+
+def test_github_app_requests_go_to_the_vetted_addresses_when_direct(no_env_proxy):
+    """Direct (no proxy for the host): no second DNS lookup (rebinding), every vetted
+    address tried in order, and TLS still checks the host name."""
     from src.services.forges import github_app
 
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch = no_env_proxy
     monkeypatch.setattr(ingestion, "_getaddrinfo", _dns({"ghe.example": ["93.184.216.34"]}))
-    opener = github_app.pinned_opener("https://ghe.example/api/v3", ingestion.resolve_git_host)
-    assert not any(isinstance(h, __import__("urllib.request").request.ProxyHandler)
-                   and h.proxies for h in opener.handlers)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("NO_PROXY", "ghe.example")
+    url = "https://ghe.example/api/v3"
+    assert _proxies_of(github_app.pinned_opener(url, ingestion.resolve_git_host)) == {}
+    monkeypatch.delenv("NO_PROXY")
+    assert _proxies_of(github_app.pinned_opener(
+        url, ingestion.resolve_git_host, direct_hosts=frozenset({"ghe.example"}))) == {}
 
-    connected, wrapped = [], []
+    connected, wrapped, closed = [], [], []
 
     class _Ctx:
         def wrap_socket(self, sock, server_hostname):
@@ -185,14 +209,46 @@ def test_github_app_requests_go_to_the_vetted_address(monkeypatch):
 
     def fake_connect(addr, *a, **k):
         connected.append(addr)
-        return object()
+        if addr[0] == "93.184.216.34":
+            raise OSError("unreachable")
+        return types.SimpleNamespace(close=lambda: closed.append(addr))
 
     monkeypatch.setattr(github_app.socket, "create_connection", fake_connect)
-    conn = github_app._PinnedHTTPSConnection("ghe.example", 443, pinned_ip="93.184.216.34",
-                                             context=_Ctx())
-    with pytest.raises(OSError):
+    conn = github_app._PinnedHTTPSConnection(
+        "ghe.example", 443, pinned_ips=["93.184.216.34", "93.184.216.35"], context=_Ctx())
+    with pytest.raises(OSError, match="stop here"):
         conn.connect()
-    assert connected == [("93.184.216.34", 443)] and wrapped == ["ghe.example"]
+    assert connected == [("93.184.216.34", 443), ("93.184.216.35", 443)]
+    assert wrapped == ["ghe.example"] and closed == [("93.184.216.35", 443)]
+
+
+def test_github_app_requests_use_the_proxy_like_git(no_env_proxy):
+    from src.services.forges import github_app
+
+    monkeypatch = no_env_proxy
+    monkeypatch.setattr(ingestion, "_getaddrinfo", _dns({"ghe.example": ["93.184.216.34"]}))
+    url = "https://ghe.example/api/v3"
+    monkeypatch.setenv("ALL_PROXY", "http://all.example:3128")   # curl's fallback
+    assert _proxies_of(github_app.pinned_opener(url, ingestion.resolve_git_host)) == {
+        "https": "http://all.example:3128"}
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    assert _proxies_of(github_app.pinned_opener(url, ingestion.resolve_git_host)) == {
+        "https": "http://proxy.example:3128"}
+
+
+def test_github_app_git_no_proxy_host_covers_the_api_host(no_env_proxy):
+    """VIGILO_GIT_NO_PROXY_HOSTS lists git hosts: github.com also sends api.github.com direct."""
+    from src.services.forges import github_app
+
+    no_env_proxy.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    seen = []
+    no_env_proxy.setattr(github_app, "parse_app_secret", lambda secret: None)
+    no_env_proxy.setattr(github_app, "pinned_opener",
+                         lambda api, resolve, ca, direct: seen.append(direct) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        github_app.installation_token("{}", "https://github.com/a/b", resolve=lambda u: None,
+                                      direct_hosts=frozenset({"github.com"}))
+    assert "api.github.com" in seen[0]
 
 
 def test_github_app_opener_refuses_other_hosts(monkeypatch):
@@ -247,9 +303,46 @@ def _internal_ca_and_server_cert(tmp_path, host):
     return str(ca_file), str(srv_file)
 
 
-def test_github_app_requests_trust_the_git_ca_bundle(tmp_path):
+def _connect_proxy(seen):
+    """A minimal CONNECT proxy on 127.0.0.1 that records each target and tunnels it
+    to 127.0.0.1 (the test host names do not resolve)."""
+    import select
+    import socket as _socket
+    import socketserver
+
+    class _Tunnel(socketserver.BaseRequestHandler):
+        def handle(self):
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    return
+                head += chunk
+            target = head.split(b" ", 2)[1].decode()
+            seen.append(target)
+            upstream = _socket.create_connection(("127.0.0.1", int(target.rsplit(":", 1)[1])))
+            self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            socks = [self.request, upstream]
+            while True:
+                ready, _, _ = select.select(socks, [], [], 5)
+                if not ready:
+                    break
+                for src in ready:
+                    data = src.recv(65536)
+                    if not data:
+                        upstream.close()
+                        return
+                    (upstream if src is self.request else self.request).sendall(data)
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Tunnel)
+    server.daemon_threads = True
+    return server
+
+
+def test_github_app_requests_trust_the_git_ca_bundle(tmp_path, monkeypatch):
     """A GitHub Enterprise host signed by an internal CA: the token requests trust
-    VIGILO_GIT_CA_BUNDLE like git does, and only then. Real TLS against a local server."""
+    VIGILO_GIT_CA_BUNDLE like git does, and only then, also through the HTTPS proxy.
+    Real TLS against a local server."""
     import http.server
     import json
     import ssl
@@ -277,8 +370,13 @@ def test_github_app_requests_trust_the_git_ca_bundle(tmp_path):
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    for var in _PROXY_VARS:
+        monkeypatch.delenv(var, raising=False)
     resolve = lambda url: ("ghe.example", port, ["127.0.0.1"])  # noqa: E731 (vetted elsewhere)
     url = f"https://ghe.example:{port}/api/v3/app"
+    seen: list[str] = []
+    proxy = _connect_proxy(seen)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
     try:
         with pytest.raises(Exception, match="CERTIFICATE_VERIFY_FAILED"):
             github_app.pinned_opener(url, resolve).open(url, timeout=5)
@@ -286,9 +384,25 @@ def test_github_app_requests_trust_the_git_ca_bundle(tmp_path):
             assert json.loads(resp.read()) == {"ok": True}
         with pytest.raises(github_app.GitHubAppError, match="could not be loaded"):
             github_app.pinned_opener(url, resolve, str(tmp_path / "missing.pem"))
+        assert seen == []
+
+        # Through the proxy: the vetted address is not used (the proxy resolves the
+        # host, as for git), TLS inside the tunnel still checks name and CA.
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy.server_address[1]}")
+        unroutable = lambda url: ("ghe.example", port, ["192.0.2.1"])  # noqa: E731
+        with github_app.pinned_opener(url, unroutable, ca_file).open(url, timeout=5) as resp:
+            assert json.loads(resp.read()) == {"ok": True}
+        assert seen == [f"ghe.example:{port}"]
+        other = f"https://other.example:{port}/api/v3/app"
+        with pytest.raises(Exception, match="not vetted"):
+            github_app.pinned_opener(url, unroutable, ca_file).open(other, timeout=5)
+        assert seen == [f"ghe.example:{port}"]   # never reached the proxy
+        with pytest.raises(Exception, match="CERTIFICATE_VERIFY_FAILED"):
+            github_app.pinned_opener(url, unroutable).open(url, timeout=5)
     finally:
-        server.shutdown()
-        server.server_close()
+        for srv in (server, proxy):
+            srv.shutdown()
+            srv.server_close()
 
 
 @pytest.mark.parametrize(("source_type", "label"), [
