@@ -27,6 +27,7 @@ import http.client
 import json
 import re
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -196,8 +197,8 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, host: str, port: int, ip: str):
-        super().__init__()
+    def __init__(self, host: str, port: int, ip: str, context: ssl.SSLContext | None = None):
+        super().__init__(context=context)
         self._host, self._port, self._ip = host, port, ip
 
     def https_open(self, req):
@@ -213,16 +214,24 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 Resolver = Callable[[str], tuple[str, int, list[str]]]
 
 
-def pinned_opener(api_base: str, resolve: Resolver):
+def pinned_opener(api_base: str, resolve: Resolver, ca_bundle: str | None = None):
     """An opener for the GitHub REST API at ``api_base``: the host is vetted with
     ``resolve`` and every request goes to the vetted address. No proxy from the
-    environment, no redirects."""
+    environment, no redirects. ``ca_bundle`` (a PEM file) is trusted on top of the
+    system CAs, as git does with ``VIGILO_GIT_CA_BUNDLE``."""
     try:
         host, port, ips = resolve(api_base)
     except ValueError as exc:
         raise GitHubAppError(str(exc)) from None
+    context = ssl.create_default_context()
+    if ca_bundle:
+        try:
+            context.load_verify_locations(cafile=ca_bundle)
+        except (OSError, ssl.SSLError):
+            raise GitHubAppError(f"VIGILO_GIT_CA_BUNDLE {ca_bundle!r} could not be loaded") from None
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect, _PinnedHTTPSHandler(host, port, ips[0]))
+        urllib.request.ProxyHandler({}), _NoRedirect,
+        _PinnedHTTPSHandler(host, port, ips[0], context=context))
 
 
 def _api_request(method: str, url: str, bearer: str, body: dict | None = None,
@@ -263,16 +272,17 @@ def _api_request(method: str, url: str, bearer: str, body: dict | None = None,
 
 
 def installation_token(secret: str, repo_url: str, opener=None,
-                       resolve: Resolver | None = None) -> str:
+                       resolve: Resolver | None = None, ca_bundle: str | None = None) -> str:
     """Mint an installation access token for ``repo_url`` with ``contents: read``,
     restricted to that one repository. Valid for at most one hour; not stored.
 
-    With ``resolve``, the API host is vetted first and pinned (see :func:`pinned_opener`)."""
+    With ``resolve``, the API host is vetted first and pinned, and ``ca_bundle`` is
+    trusted (see :func:`pinned_opener`)."""
     cfg = parse_app_secret(secret)
     repo = parse_repo_url(repo_url)
     api = repo.api_base
     if opener is None and resolve is not None:
-        opener = pinned_opener(api, resolve)
+        opener = pinned_opener(api, resolve, ca_bundle)
     jwt = app_jwt(cfg)
     inst = cfg.installation_id
     if not inst:

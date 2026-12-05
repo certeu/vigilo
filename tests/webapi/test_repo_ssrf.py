@@ -159,7 +159,10 @@ def test_github_forge_mints_with_the_git_host_policy(monkeypatch):
     monkeypatch.setattr(github_app, "installation_token",
                         lambda secret, url, **kw: seen.update(kw) or "t")
     assert get_forge("github").access_token("github_app", "{}", "https://ghe.example/a/b") == "t"
-    assert seen["resolve"] is ingestion.resolve_git_host
+    assert seen["resolve"] is ingestion.resolve_git_host and seen["ca_bundle"] is None
+    _set(monkeypatch, git_ca_bundle="/etc/vigilo/internal-ca.pem")
+    get_forge("github").access_token("github_app", "{}", "https://ghe.example/a/b")
+    assert seen["ca_bundle"] == "/etc/vigilo/internal-ca.pem"
 
 
 def test_github_app_requests_go_to_the_vetted_address(monkeypatch):
@@ -199,3 +202,102 @@ def test_github_app_opener_refuses_other_hosts(monkeypatch):
     opener = github_app.pinned_opener("https://ghe.example/api/v3", ingestion.resolve_git_host)
     with pytest.raises(Exception, match="not vetted"):
         opener.open("https://other.example/api/v3/app", timeout=1)
+
+
+def _internal_ca_and_server_cert(tmp_path, host):
+    """A CA (PEM file) and a certificate for ``host`` it signed (cert + key PEM file)."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    valid = dict(not_valid_before=now - datetime.timedelta(minutes=5),
+                 not_valid_after=now + datetime.timedelta(hours=1))
+
+    def _cert(subject, issuer, key, signing_key, *, ca):
+        b = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
+             .public_key(key.public_key()).serial_number(x509.random_serial_number())
+             .not_valid_before(valid["not_valid_before"]).not_valid_after(valid["not_valid_after"])
+             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(
+                 signing_key.public_key()), critical=False))
+        if ca:
+            b = b.add_extension(x509.KeyUsage(
+                digital_signature=True, key_cert_sign=True, crl_sign=True, content_commitment=False,
+                key_encipherment=False, data_encipherment=False, key_agreement=False,
+                encipher_only=False, decipher_only=False), critical=True)
+        else:
+            b = b.add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+        return b.sign(signing_key, hashes.SHA256())
+
+    ca_key, srv_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Internal Test CA")])
+    ca_cert = _cert(ca_name, ca_name, ca_key, ca_key, ca=True)
+    srv_cert = _cert(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]), ca_name,
+                     srv_key, ca_key, ca=False)
+    pem = serialization.Encoding.PEM
+    ca_file, srv_file = tmp_path / "internal-ca.pem", tmp_path / "server.pem"
+    ca_file.write_bytes(ca_cert.public_bytes(pem))
+    srv_file.write_bytes(srv_cert.public_bytes(pem) + srv_key.private_bytes(
+        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    return str(ca_file), str(srv_file)
+
+
+def test_github_app_requests_trust_the_git_ca_bundle(tmp_path):
+    """A GitHub Enterprise host signed by an internal CA: the token requests trust
+    VIGILO_GIT_CA_BUNDLE like git does, and only then. Real TLS against a local server."""
+    import http.server
+    import json
+    import ssl
+    import threading
+
+    from src.services.forges import github_app
+
+    ca_file, srv_file = _internal_ca_and_server_cert(tmp_path, "ghe.example")
+
+    class _Api(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Api)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(srv_file)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    resolve = lambda url: ("ghe.example", port, ["127.0.0.1"])  # noqa: E731 (vetted elsewhere)
+    url = f"https://ghe.example:{port}/api/v3/app"
+    try:
+        with pytest.raises(Exception, match="CERTIFICATE_VERIFY_FAILED"):
+            github_app.pinned_opener(url, resolve).open(url, timeout=5)
+        with github_app.pinned_opener(url, resolve, ca_file).open(url, timeout=5) as resp:
+            assert json.loads(resp.read()) == {"ok": True}
+        with pytest.raises(github_app.GitHubAppError, match="could not be loaded"):
+            github_app.pinned_opener(url, resolve, str(tmp_path / "missing.pem"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(("source_type", "label"), [
+    ("github", "GitHub repository"), ("gitlab", "GitLab repository"), ("upload", "Uploaded archive"),
+])
+def test_report_source_label_names_the_forge(source_type, label):
+    from types import SimpleNamespace
+
+    from src.webapi.routers.reports import _source_label
+
+    assert _source_label(SimpleNamespace(source_type=source_type)) == label
+    assert _source_label(None) == "Uploaded archive"
