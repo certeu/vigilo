@@ -127,6 +127,7 @@ export interface Package {
 }
 export interface Job {
   id: string;
+  created_by: string;
   repository_id: string;
   name: string;
   stage_preset: string;
