@@ -23,6 +23,8 @@ from src.ai.executor import (
     _parse_stream_line,
     _write_error_log,
     echo,
+    send_prompt,
+    stop_prompt,
 )
 from src.audit.redact import redact
 
@@ -171,8 +173,7 @@ async def execute(
 
     cmd = [
         "claude",
-        "-p",
-        prompt,
+        "-p",  # the prompt comes on stdin (send_prompt), not as an argument
         "--model",
         model,
         "--max-turns",
@@ -210,6 +211,7 @@ async def execute(
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
@@ -237,6 +239,7 @@ async def execute(
 
     prefix = f"[{agent_name}]"
 
+    feeder = send_prompt(proc, prompt)
     try:
         assert proc.stdout is not None  # guaranteed by PIPE
         while True:
@@ -347,6 +350,7 @@ async def execute(
         return_code = await proc.wait()
     finally:
         await _reap(proc)
+        await stop_prompt(feeder)
 
     duration_ms = int((time.monotonic() - start) * 1000)
 
