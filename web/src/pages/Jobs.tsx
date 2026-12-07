@@ -19,6 +19,11 @@ const TUNING = [
   { key: "investigation_followup_rounds", label: "Follow-up investigation rounds", min: 0, max: 5 },
 ] as const;
 
+// An upload repository with nothing uploaded cannot be scanned yet.
+function noSource(r: Repository): boolean {
+  return r.source_type === "upload" && !r.upload_ready;
+}
+
 export function Jobs() {
   const navigate = useNavigate();
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -124,9 +129,17 @@ export function Jobs() {
           <label htmlFor="job-repo" className="mb-1 block text-sm text-slate">Repository</label>
           <select id="job-repo" className="field" value={repositoryId} onChange={(e) => setRepositoryId(e.target.value)} required>
             {repos.map((r) => (
-              <option key={r.id} value={r.id}>{r.name}</option>
+              <option key={r.id} value={r.id}>
+                {r.name}{noSource(r) ? " (no source uploaded)" : ""}
+              </option>
             ))}
           </select>
+          {repos.some((r) => r.id === repositoryId && noSource(r)) && (
+            <p className="mt-1 text-xs text-slate">
+              This repository has no uploaded code yet: upload an archive to it under
+              Repositories before running the job, or its scan will fail.
+            </p>
+          )}
         </div>
         <div>
           <label htmlFor="job-name" className="mb-1 block text-sm text-slate">Name</label>

@@ -49,7 +49,11 @@ function Chip({ children, tone = "plain" }: { children: ReactNode; tone?: "plain
   return <span className={`mono inline-block rounded border px-1.5 py-px text-[12px] ${cls}`}>{children}</span>;
 }
 
-export function SurfacePanel({ service }: { service: AssetNode }) {
+/**
+ * `notFound`: this service's loaded paths that only answered 404/410 (serviceNotFound). The
+ * server counts them among its endpoints; they are taken out here, as in the coverage bar.
+ */
+export function SurfacePanel({ service, notFound }: { service: AssetNode; notFound?: { total: number; tested: number } }) {
   const s = serviceSurface(service.data);
   if (!s) {
     return (
@@ -59,6 +63,11 @@ export function SurfacePanel({ service }: { service: AssetNode }) {
     );
   }
   const lvl = s.riskLevel ? RISK_STYLE[s.riskLevel] : null;
+  const ep = s.endpoints;
+  const nf = ep ? Math.min(notFound?.total ?? 0, ep.total) : 0;
+  const notCounted = ep
+    ? [nf > 0 ? `${nf} not found (404/410)` : "", ep.static > 0 ? `${ep.static} static asset${ep.static === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")
+    : "";
   return (
     <section aria-label={`Surface of ${service.label}`} className="space-y-3 text-[13px]">
       {s.riskScore !== null && lvl && (
@@ -142,14 +151,14 @@ export function SurfacePanel({ service }: { service: AssetNode }) {
             <dd>{s.redirects.count} followed{s.redirects.externalBlocked ? `, ${s.redirects.externalBlocked} to other hosts blocked` : ""}</dd>
           </>
         )}
-        {s.endpoints && (
+        {ep && (
           <>
             <dt className="text-slate">Endpoints</dt>
             <dd className="tabular-nums">
-              {s.endpoints.total} pages and API endpoints found, {s.endpoints.tested} tested, {s.endpoints.withFindings} with findings{s.endpoints.static > 0 ? `; ${s.endpoints.static} static asset${s.endpoints.static === 1 ? "" : "s"} not counted` : ""}
+              {ep.total - nf} pages and API endpoints found, {Math.max(0, ep.tested - (notFound?.tested ?? 0))} tested, {ep.withFindings} with findings{notCounted ? `; ${notCounted} not counted` : ""}
             </dd>
             <dt className="text-slate">Sensitive</dt>
-            <dd className="tabular-nums">{s.endpoints.sensitive} sensitive, {s.endpoints.authLike} authentication-like</dd>
+            <dd className="tabular-nums">{ep.sensitive} sensitive, {ep.authLike} authentication-like</dd>
           </>
         )}
       </dl>

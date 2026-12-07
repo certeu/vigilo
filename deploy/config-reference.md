@@ -199,6 +199,8 @@ a separate API listener. Never publish or proxy its port.
 | `VIGILO_HSTS_ENABLED` | `false` | send `Strict-Transport-Security` from the API (set only when it is served over https; Traefik already sends it in the full stack) |
 | `VIGILO_GITLAB_ALLOWED_HOSTS` | (empty) | comma-separated hostnames a repository URL may use even though they resolve to private addresses (your GitLab). The host of the worker's `GITLAB_URL` is allowed too. Any other host resolving to loopback/private/link-local/metadata/multicast/reserved addresses is refused (`git ls-remote`/clone are pinned to the vetted address and do not follow redirects; metadata/link-local are refused even for allowlisted hosts) |
 | `VIGILO_REPO_ALLOW_PRIVATE_HOSTS` | `false` | dev/test only: lift the private-range deny for every repository host |
+| `VIGILO_GIT_CA_BUNDLE` | (empty) | PEM file of an extra CA git trusts for repository hosts, on top of the system CAs (an internal GitLab signed by an internal CA). Mount the file into the `api` container |
+| `VIGILO_GIT_NO_PROXY_HOSTS` | (empty) | comma-separated repository hosts git reaches directly, never through `HTTP(S)_PROXY` (an internal GitLab the outbound proxy refuses). Overrides `no_proxy` for those hosts only |
 | `VIGILO_API_HOST` / `VIGILO_API_PORT` | `0.0.0.0` / `8080` | where the public API binds. The grey-box scope guard refuses these endpoints (and 8080) as targets |
 
 ## Authenticated SMTP (real providers)

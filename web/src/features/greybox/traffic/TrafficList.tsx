@@ -53,11 +53,11 @@ export function TrafficList({
                     onClick={() => onToggleGroup(item.key)}
                     style={{ height: TRAFFIC_ROW_H }}
                     className="flex w-full items-center gap-2 border-b border-line/60 bg-canvas px-3 text-left text-xs text-slate hover:text-ink"
-                    title={`${item.label}. Static assets are folded; ${item.expanded ? "collapse" : "expand"} to list the requests.`}
+                    title={`${item.label}. ${item.kind === "rsc" ? "Next.js server component (RSC) fetches that answered normally" : "Static assets"} are folded; ${item.expanded ? "collapse" : "expand"} to list the requests.`}
                   >
                     {item.expanded ? <ChevronDownIcon className="h-4 w-4 shrink-0" aria-hidden="true" /> : <ChevronRightIcon className="h-4 w-4 shrink-0" aria-hidden="true" />}
                     <span className="mono truncate font-semibold">{item.label}</span>
-                    <span className="shrink-0">static</span>
+                    <span className="shrink-0">{item.kind === "rsc" ? "framework" : "static"}</span>
                   </button>
                 );
               }

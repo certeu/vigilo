@@ -25,7 +25,7 @@ def _read_json(base: tuple[str, str], name: str) -> dict | None:
         return None
     try:
         return json.loads(raw.decode("utf-8", errors="replace"))
-    except ValueError:
+    except (ValueError, RecursionError):   # malformed, or nested too deep to parse
         return None
 
 

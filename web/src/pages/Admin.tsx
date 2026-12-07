@@ -5,6 +5,26 @@ import { InfoTip } from "../components/InfoTip";
 import { EgressProxiesSection } from "../features/admin/EgressProxiesSection";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 
+/** A link to hand over directly (email may never arrive): selectable text + Copy. */
+function ShareLink({ url }: { url: string }) {
+  const [copied, setCopied] = useState<"ok" | "fail" | null>(null);
+  return (
+    <span className="mt-2 flex items-center gap-2">
+      <input className="field mono flex-1 text-xs" readOnly value={url} aria-label="Link to share"
+             onFocus={(e) => e.currentTarget.select()} />
+      <button type="button" className="btn-ghost py-1"
+              onClick={() => Promise.resolve(navigator.clipboard?.writeText(url))
+                .then(() => setCopied(navigator.clipboard ? "ok" : "fail"))
+                .catch(() => setCopied("fail"))}>
+        {copied === "ok" ? "Copied" : "Copy"}
+      </button>
+      <span role="status" className="text-xs text-slate">
+        {copied === "fail" ? "Copy blocked: select the link and copy it" : ""}
+      </span>
+    </span>
+  );
+}
+
 export function Admin() {
   const [users, setUsers] = useState<User[]>([]);
   const [invites, setInvites] = useState<Invitation[]>([]);
@@ -13,6 +33,7 @@ export function Admin() {
   const [role, setRole] = useState("user");
   const [error, setError] = useState<string | null>(null);
   const [lastInvite, setLastInvite] = useState<{ url: string; sent: boolean; error: string | null } | null>(null);
+  const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
   const [meId, setMeId] = useState<string | null>(null);
   const [confirmUser, setConfirmUser] = useState<User | null>(null);
   const [resetUser, setResetUser] = useState<User | null>(null);
@@ -47,6 +68,15 @@ export function Admin() {
     }
   }
 
+  async function showInviteLink(id: string) {
+    try {
+      const { accept_url } = await api.invitationLink(id);
+      setInviteLinks((m) => ({ ...m, [id]: accept_url }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed");
+    }
+  }
+
   if (error) return <p className="text-severity-critical">{error}</p>;
 
   return (
@@ -68,41 +98,49 @@ export function Admin() {
               <option value="admin">admin</option>
             </select>
           </div>
-          <button className="btn-primary">Send invite</button>
+          <button className="btn-primary">Invite</button>
         </form>
         {lastInvite && (
           <div className="card mt-3 p-4 text-sm">
             {lastInvite.sent ? (
-              <span className="text-emerald-600">Invitation email sent. </span>
+              <span className="text-emerald-600">
+                Invitation email sent. You can also send the invitee this link yourself:
+              </span>
             ) : (
               <span className="text-severity-critical">
                 {lastInvite.error && lastInvite.error !== "SMTP not configured"
-                  ? `Email not delivered (${lastInvite.error}). Share this link manually: `
-                  : "SMTP not configured — share this link with the invitee: "}
+                  ? `Email not delivered (${lastInvite.error}). Send the invitee this link: `
+                  : "SMTP not configured. Send the invitee this link: "}
               </span>
             )}
-            <a className="mono break-all text-accent underline" href={lastInvite.url}>
-              {lastInvite.url}
-            </a>
+            <ShareLink url={lastInvite.url} />
           </div>
         )}
         {invites.length > 0 && (
           <div className="card mt-3 divide-y divide-line">
             {invites.map((i) => (
-              <div key={i.id} className="flex items-center justify-between px-4 py-2 text-sm">
-                <span className="mono">{i.email}</span>
-                <span className="flex items-center gap-3">
-                  <span className="text-slate">{i.role}</span>
-                  <span className={i.accepted ? "text-emerald-600" : "text-slate"}>
-                    {i.accepted ? "accepted" : "pending"}
+              <div key={i.id} className="px-4 py-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="mono">{i.email}</span>
+                  <span className="flex items-center gap-3">
+                    <span className="text-slate">{i.role}</span>
+                    <span className={i.accepted ? "text-emerald-600" : "text-slate"}>
+                      {i.accepted ? "accepted" : "pending"}
+                    </span>
+                    {!i.accepted && !inviteLinks[i.id] && (
+                      <button className="btn-ghost py-1" onClick={() => void showInviteLink(i.id)}>
+                        Invite link
+                      </button>
+                    )}
+                    {!i.accepted && (
+                      <button className="btn-ghost py-1"
+                              onClick={() => api.revokeInvitation(i.id).then(load)}>
+                        Revoke
+                      </button>
+                    )}
                   </span>
-                  {!i.accepted && (
-                    <button className="btn-ghost py-1"
-                            onClick={() => api.revokeInvitation(i.id).then(load)}>
-                      Revoke
-                    </button>
-                  )}
-                </span>
+                </div>
+                {!i.accepted && inviteLinks[i.id] && <ShareLink url={inviteLinks[i.id]} />}
               </div>
             ))}
           </div>
@@ -215,7 +253,7 @@ export function Admin() {
               ? "Emailed to the user. "
               : `Email not sent (${resetResult.error ?? "SMTP not configured"}). Share this link: `}
           </span>
-          <a className="mono break-all text-accent underline" href={resetResult.url}>{resetResult.url}</a>
+          <ShareLink url={resetResult.url} />
         </div>
       )}
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Exchange, ExchangeSummary } from "../types";
 import {
-  blockSentence, buildCurl, clientFilter, foldStatic, foldSummary, isFoldedStaticExchange, DEFAULT_TRAFFIC_FILTERS, eventExchangeId, filtersFromParams, filtersToQuery,
+  blockSentence, buildCurl, clientFilter, foldStatic, foldSummary, isFoldedRscExchange, isFoldedStaticExchange, isRscExchange, DEFAULT_TRAFFIC_FILTERS, eventExchangeId, filtersFromParams, filtersToQuery,
   hostPort, isRedacted, mergeRows, parseExchangeParam, prettyJson, serverKey, statusClass, statusColor,
 } from "./trafficModel";
 
@@ -116,13 +116,13 @@ describe("static asset folding", () => {
       "G:a.test/ (root files) — 1 file, 1 B",
       "G:cdn.thirdparty.test/_next/static — 1 file, 1 B",
     ]);
-    expect(foldSummary(items)).toEqual({ files: 6, groups: 3 });
+    expect(foldSummary(items)).toEqual({ files: 6, groups: 3, rsc: 0 });
   });
   it("shows everything flat with showStatic, and members under an expanded group", () => {
     expect(foldStatic(rows, { showStatic: true, expanded: none })).toHaveLength(rows.length);
     const open = foldStatic(rows, { showStatic: false, expanded: new Set(["a.test|/_next/static"]) });
     expect(open.filter((i) => i.type === "exchange" && i.nested).map((i) => (i as { x: ExchangeSummary }).x.id)).toEqual([2, 3, 5, 6]);
-    expect(foldSummary(open)).toEqual({ files: 2, groups: 2 });
+    expect(foldSummary(open)).toEqual({ files: 2, groups: 2, rsc: 0 });
   });
   it("reveals the group of the open exchange", () => {
     const items = foldStatic(rows, { showStatic: false, expanded: none, reveal: 3 });
@@ -134,5 +134,34 @@ describe("static asset folding", () => {
     }
     expect(isFoldedStaticExchange(chunk(9, { status_code: 304 }))).toBe(true);
     expect(isFoldedStaticExchange(row(9, { path: "/login", content_type: "text/html" }))).toBe(false);
+  });
+});
+
+describe("framework (Next.js RSC) folding", () => {
+  const rsc = (id: number, o: Partial<ExchangeSummary> = {}) => row(id, { path: `/notebooks?_rsc=${id}x`, content_type: "text/x-component", ...o });
+  const rows = [row(1, { path: "/", content_type: "text/html" }), rsc(2), rsc(3, { path: "/about?a=1&_rsc=zz", content_type: null }), row(4, { path: "/api/x" }), rsc(5)];
+  const none = new Set<string>();
+  it("recognises RSC fetches by the _rsc query parameter or the text/x-component answer", () => {
+    expect(isRscExchange({ path: "/a?_rsc=1", content_type: null })).toBe(true);
+    expect(isRscExchange({ path: "/a?x=1&_rsc=1", content_type: null })).toBe(true);
+    expect(isRscExchange({ path: "/a", content_type: "text/x-component; charset=utf-8" })).toBe(true);
+    expect(isRscExchange({ path: "/a?not_rsc=1", content_type: "text/html" })).toBe(false);
+  });
+  it("folds them into one group per host at the first member, labelled as framework requests", () => {
+    const items = foldStatic(rows, { showStatic: false, expanded: none });
+    expect(items.map((i) => (i.type === "group" ? `G:${i.kind}:${i.label}` : `x${i.x.id}`))).toEqual([
+      "x1", "G:rsc:a.test — 3 framework (RSC) requests", "x4",
+    ]);
+    expect(foldSummary(items)).toEqual({ files: 0, groups: 0, rsc: 3 });
+    const open = foldStatic(rows, { showStatic: false, expanded: new Set(["a.test|rsc"]) });
+    expect(open.filter((i) => i.type === "exchange" && i.nested)).toHaveLength(3);
+    expect(foldSummary(open)).toBeNull();
+    expect(foldStatic(rows, { showStatic: false, showRsc: true, expanded: none })).toHaveLength(rows.length);
+  });
+  it("never folds blocked, failed, 4xx/5xx, no-response or finding-linked RSC fetches", () => {
+    for (const o of [{ blocked: true }, { error: "timeout" }, { status_code: 404 }, { status_code: 500 }, { status_code: null }, { finding_ids: ["f"] }]) {
+      expect(isFoldedRscExchange(rsc(9, o))).toBe(false);
+    }
+    expect(isFoldedRscExchange(rsc(9, { status_code: 304 }))).toBe(true);
   });
 });

@@ -5,9 +5,23 @@ import remarkGfm from "remark-gfm";
 import { api, getToken, type Job, type Run, type TraceRailConfig } from "../api/client";
 import { TraceRail, type RailPhase } from "../components/TraceRail";
 import { StatusDot } from "../components/StatusDot";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { statusLabel } from "../lib/status";
+import { Tabs, TabPanel } from "../components/ui";
+import { NO_IMAGES, ReportView } from "../features/report/ReportView";
+import { ReportDownload } from "../features/report/ReportDownload";
+import type { ReportViewData } from "../features/report/model";
+import { followLogStream, type LogStreamState } from "./runLogStream";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
+
+const STREAM_LABEL: Record<LogStreamState, string | null> = {
+  connecting: "connecting…",
+  live: "live",
+  reconnecting: "connection lost, reconnecting…",
+  finished: null,
+  disconnected: "not connected, reload the page",
+};
 
 // One log entry as served by /runs/{id}/logs/stream. Runs with a structured
 // event log carry their trace-rail `step` and `level`; runs recorded before the
@@ -93,11 +107,15 @@ const LEVEL_CLASS: Record<string, string> = {
 export function RunDetail() {
   const { id } = useParams<{ id: string }>();
   const [run, setRun] = useState<Run | null>(null);
+  const [confirmStop, setConfirmStop] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [entries, setEntries] = useState<LogEntry[]>([]);
+  const [stream, setStream] = useState<LogStreamState>("connecting");
   const [showAgentOutput, setShowAgentOutput] = useState(false);
   const [selectedPhase, setSelectedPhase] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
+  const [view, setView] = useState<ReportViewData | null>(null);
+  const [reportTab, setReportTab] = useState<"summary" | "markdown">("summary");
   const [artifacts, setArtifacts] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -144,33 +162,22 @@ export function RunDetail() {
     return () => { active = false; clearInterval(t); };
   }, [id, job]);
 
+  // Live log; reconnects after a dropped connection until the run is over.
+  const finished = useRef(false);
+  finished.current = run ? TERMINAL.has(run.status) : false;
   useEffect(() => {
     if (!id) return;
+    setEntries([]); // another run: never show the previous one's log
     const controller = new AbortController();
-    (async () => {
-      const resp = await fetch(`/api/runs/${id}/logs/stream`, {
-        headers: { Authorization: `Bearer ${getToken()}` },
-        signal: controller.signal,
-      });
-      if (!resp.body) return;
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const events = buf.split("\n\n");
-        buf = events.pop() ?? "";
-        for (const ev of events) {
-          const dataLine = ev.split("\n").find((l) => l.startsWith("data:"));
-          if (dataLine) {
-            const text = dataLine.slice(5).trim();
-            if (text && text !== "{}") setEntries((prev) => [...prev, parseEntry(text)]);
-          }
-        }
-      }
-    })().catch(() => {});
+    void followLogStream({
+      url: `/api/runs/${id}/logs/stream`,
+      token: getToken,
+      parse: parseEntry,
+      onEntries: setEntries,
+      onState: setStream,
+      isFinished: () => finished.current,
+      signal: controller.signal,
+    });
     return () => controller.abort();
   }, [id]);
 
@@ -180,6 +187,10 @@ export function RunDetail() {
     fetch(`/api/runs/${id}/report`, { headers: { Authorization: `Bearer ${getToken()}` } })
       .then(async (r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d) => setReport(d.exists ? d.markdown : null))
+      .catch(() => {});
+    fetch(`/api/runs/${id}/report/view`, { headers: { Authorization: `Bearer ${getToken()}` } })
+      .then(async (r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((d: ReportViewData) => setView(d.exists ? d : null))
       .catch(() => {});
     fetch(`/api/runs/${id}/artifacts`, { headers: { Authorization: `Bearer ${getToken()}` } })
       .then(async (r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
@@ -251,11 +262,31 @@ export function RunDetail() {
           {run.commit_sha ? ` · commit ${run.commit_sha.slice(0, 8)}` : ""}
         </span>
         {!TERMINAL.has(run.status) && (
-          <button className="btn-ghost ml-auto" onClick={() => id && api.cancelRun(id).then(setRun)}>
+          <button className="btn-ghost ml-auto" onClick={() => setConfirmStop(true)}>
             Cancel
           </button>
         )}
       </div>
+
+      {confirmStop && (
+        <ConfirmDialog
+          title="Cancel run"
+          confirmLabel="OK"
+          cancelLabel="Back"
+          body={
+            <>
+              This cancels the scan; the run and its results so far are kept. A
+              cancelled scan cannot be restarted.
+            </>
+          }
+          onConfirm={async () => {
+            if (!id) return;
+            setRun(await api.cancelRun(id));
+            setConfirmStop(false);
+          }}
+          onCancel={() => setConfirmStop(false)}
+        />
+      )}
 
       {!TERMINAL.has(run.status) &&
         retries.map((e) => {
@@ -287,6 +318,67 @@ export function RunDetail() {
         </div>
       )}
 
+      {(report !== null || view !== null) && (
+        <section className="mb-8">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">Report</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {downloadError && <span className="text-xs text-severity-critical">{downloadError}</span>}
+              {artifacts.includes("bundle") && (
+                <button className="btn-ghost py-1"
+                  onClick={() => downloadArtifact("bundle", `vigilo-deliverables-${id?.slice(0, 8)}.zip`)}>
+                  Download all (.zip)
+                </button>
+              )}
+              {artifacts.includes("patches") && (
+                <button className="btn-ghost py-1"
+                  onClick={() => downloadArtifact("patches", `vigilo-patches-${id?.slice(0, 8)}.zip`)}>
+                  Patches (.zip)
+                </button>
+              )}
+              {artifacts.includes("proof_scripts") && (
+                <button className="btn-ghost py-1"
+                  onClick={() => downloadArtifact("proof_scripts", `vigilo-proof-scripts-${id?.slice(0, 8)}.zip`)}>
+                  Proof scripts (.zip)
+                </button>
+              )}
+              {(report !== null || artifacts.includes("report_html")) && (
+                <ReportDownload
+                  html={artifacts.includes("report_html")}
+                  pkg={artifacts.includes("report_package")}
+                  markdown={report !== null}
+                  onDownload={(kind) => kind === "html"
+                    ? downloadArtifact("report_html", `vigilo-report-${id?.slice(0, 8)}.html`)
+                    : kind === "package"
+                      ? downloadArtifact("report_package", `vigilo-report-${id?.slice(0, 8)}.zip`)
+                      : downloadArtifact("report_md", `vigilo-report-${id?.slice(0, 8)}.md`)}
+                />
+              )}
+            </div>
+          </div>
+          {view !== null && report !== null && (
+            <div className="mb-5">
+              <Tabs label="Report format" idBase="run-report" value={reportTab} onChange={setReportTab}
+                items={[{ key: "summary", label: "Summary" }, { key: "markdown", label: "Full report (markdown)" }]} />
+            </div>
+          )}
+          {(() => {
+            const markdown = (
+              <div className="markdown max-h-[720px] overflow-auto break-words p-6">
+                <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={NO_IMAGES}>{report ?? ""}</ReactMarkdown>
+              </div>
+            );
+            const summary = <ReportView data={view!} runId={id ?? ""} />;
+            const showSummary = view !== null && (reportTab === "summary" || report === null);
+            // tab panels only when there are tabs (both formats); otherwise plain content
+            if (view === null || report === null) return showSummary ? summary : <div className="card">{markdown}</div>;
+            return showSummary
+              ? <TabPanel idBase="run-report" tabKey="summary">{summary}</TabPanel>
+              : <TabPanel idBase="run-report" tabKey="markdown" className="card">{markdown}</TabPanel>;
+          })()}
+        </section>
+      )}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-8">
         <aside className="card min-w-0 self-start p-4">
           <h2 className="mb-3 px-2 text-xs font-semibold uppercase tracking-wide text-slate">
@@ -307,6 +399,15 @@ export function RunDetail() {
             <span className="text-xs font-semibold uppercase tracking-wide text-slate">
               Evidence / logs
               {selectedPhase ? ` · ${railSteps.find((s) => s.key === selectedPhase)?.label ?? selectedPhase}` : ""}
+              {STREAM_LABEL[stream] && (
+                <span
+                  role="status"
+                  className={`ml-2 font-normal normal-case tracking-normal ${
+                    stream === "live" ? "text-slate" : "text-severity-medium"}`}
+                >
+                  · {STREAM_LABEL[stream]}
+                </span>
+              )}
             </span>
             <div className="flex items-center gap-4">
               <label className="flex items-center gap-1.5 text-xs text-slate">
@@ -340,41 +441,6 @@ export function RunDetail() {
         </section>
       </div>
 
-      {report !== null && (
-        <section className="card mt-8 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-line px-4 py-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-slate">Report</span>
-            <div className="flex items-center gap-2">
-              {downloadError && <span className="text-xs text-severity-critical">{downloadError}</span>}
-              {artifacts.includes("bundle") && (
-                <button
-                  className="btn-ghost py-1"
-                  onClick={() => downloadArtifact("bundle", `vigilo-deliverables-${id?.slice(0, 8)}.zip`)}
-                >
-                  Download all (.zip)
-                </button>
-              )}
-              {artifacts.includes("patches") && (
-                <button
-                  className="btn-ghost py-1"
-                  onClick={() => downloadArtifact("patches", `vigilo-patches-${id?.slice(0, 8)}.zip`)}
-                >
-                  Download patches (.zip)
-                </button>
-              )}
-              <button
-                className="btn-ghost py-1"
-                onClick={() => downloadArtifact("report_md", `vigilo-report-${id?.slice(0, 8)}.md`)}
-              >
-                Download
-              </button>
-            </div>
-          </div>
-          <div className="markdown max-h-[640px] overflow-auto break-words p-6">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{report}</ReactMarkdown>
-          </div>
-        </section>
-      )}
     </div>
   );
 }
