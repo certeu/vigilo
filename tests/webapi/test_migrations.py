@@ -156,7 +156,7 @@ class TestGreyboxWebMigration:
         assert self._greybox_tables(url) == set(GREYBOX_TABLES)
         with sa.create_engine(url).connect() as c:
             ver = c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar()
-        assert ver == "0025_greybox_correlation"
+        assert ver == _migration_head(cfg)
 
     def test_0009_schema_matches_models(self, tmp_path):
         """The hand-written migration and the ORM models must not drift."""
@@ -193,3 +193,44 @@ class TestGreyboxWebMigration:
             want_fks = {((fk.parent.name,), fk.column.table.name)
                         for fk in model.foreign_keys}
             assert fks == want_fks, name
+
+
+class TestRunJobSettingsMigration:
+    def test_0026_fills_existing_runs_from_their_job_and_is_reversible(self, tmp_path):
+        import uuid
+        from scripts.run_migrations import build_config
+        from alembic import command
+
+        url = _url(tmp_path)
+        cfg = build_config(url)
+        command.upgrade(cfg, "0025_greybox_correlation")
+        uid, rid, jid, run_id, cid = (uuid.uuid4().hex for _ in range(5))
+        with sa.create_engine(url).begin() as c:
+            c.execute(sa.text(
+                "INSERT INTO users (id,email,hashed_password,is_active,is_superuser,"
+                "is_verified,role,created_at) VALUES (:i,'k@x.eu','h',1,0,1,'user',"
+                "'2026-01-01')"), {"i": uid})
+            c.execute(sa.text(
+                "INSERT INTO repositories (id,created_by,name,source_type,"
+                "pipeline_config,scan_config,is_private,upload_ready,push_patches,"
+                "archived,created_at) VALUES (:r,:u,'R','upload','{}','{}',0,0,0,0,'2026-01-01')"),
+                {"r": rid, "u": uid})
+            c.execute(sa.text(
+                "INSERT INTO jobs (id,created_by,repository_id,name,stage_preset,engine,"
+                "notify_email,pipeline_overrides,target_url,target_credential_id,created_at,"
+                "updated_at) VALUES (:j,:u,:r,'J','full','x',0,'{}','https://app.example',:c,"
+                "'2026-01-01','2026-01-01')"), {"j": jid, "u": uid, "r": rid, "c": cid})
+            c.execute(sa.text(
+                "INSERT INTO runs (id,job_id,trigger_type,status,session_id,data_dir,notified,"
+                "notify_attempts,created_at) VALUES (:i,:j,'manual','succeeded','s','/d',0,0,"
+                "'2026-01-01')"), {"i": run_id, "j": jid})
+        command.upgrade(cfg, "head")
+        with sa.create_engine(url).connect() as c:
+            row = c.execute(sa.text(
+                "SELECT stage_preset, target_url, target_credential_id FROM runs")).one()
+        assert tuple(row) == ("full", "https://app.example", cid)
+
+        command.downgrade(cfg, "0025_greybox_correlation")
+        cols = {x["name"] for x in sa.inspect(sa.create_engine(url)).get_columns("runs")}
+        assert not {"stage_preset", "target_url", "target_credential_id"} & cols
+        command.upgrade(cfg, "head")

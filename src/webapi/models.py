@@ -217,6 +217,14 @@ class Run(Base):
     total_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     error_summary: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     gitlab_mr_iid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The job's scan settings when the run was created (migration 0026): a job edited
+    # later must change neither what a queued run scans nor how an earlier run reads.
+    # NULL stage_preset marks a run made before that; it falls back to the job.
+    stage_preset: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    target_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    target_credential_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("credentials.id"), nullable=True
+    )
     # Git commit SHA the run actually scanned (captured at ingest; GitLab repos).
     # Added via Alembic migration 0005 — reproducibility: which code a report describes.
     commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)

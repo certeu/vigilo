@@ -127,6 +127,7 @@ export interface Package {
 }
 export interface Job {
   id: string;
+  created_by: string;
   repository_id: string;
   name: string;
   stage_preset: string;
@@ -155,6 +156,9 @@ export interface Run {
   total_cost_usd: number | null;
   error_summary: string | null;
   commit_sha: string | null;
+  /** The job's stages and target when the run was created; null on older runs. */
+  stage_preset?: string | null;
+  target_url?: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;

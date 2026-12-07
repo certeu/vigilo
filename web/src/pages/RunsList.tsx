@@ -86,7 +86,7 @@ export function RunsList() {
                       {repo?.name ?? "—"}
                     </Link>
                   </td>
-                  <td className="px-4 py-3 mono text-slate">{job?.stage_preset ?? "—"}</td>
+                  <td className="px-4 py-3 mono text-slate">{run.stage_preset ?? job?.stage_preset ?? "—"}</td>
                   <td className="px-4 py-3 mono text-slate">{run.current_phase ?? "—"}</td>
                   <td className="px-4 py-3 mono text-slate">
                     {run.total_cost_usd != null ? `$${run.total_cost_usd.toFixed(2)}` : "—"}
