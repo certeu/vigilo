@@ -362,6 +362,8 @@ class _Snapshot:
     run_id: uuid.UUID
     target_id: uuid.UUID
     base_url: str
+    success_url: str | None
+    success_text_regex: str | None
     scope: ScopePolicy
     limits: dict[str, Any]
     checks: list[str]
@@ -505,6 +507,8 @@ class RunSupervisor:
         s = gb_settings.settings()
         self.snap = _Snapshot(
             run_id=run.id, target_id=run.target_id, base_url=run.base_url,
+            success_url=run.success_url,
+            success_text_regex=run.success_text_regex,
             scope=ScopePolicy.from_dict(run.scope), limits=dict(run.limits or {}),
             checks=list(run.checks or []), credential_id=run.credential_id,
             max_requests=int((run.limits or {}).get("max_requests", 1000)),
@@ -978,6 +982,8 @@ class RunSupervisor:
         # Filter before capping (defect F3): the agent must see the pages and
         # interfaces, never 20 hashed build chunks in front of them.
         frontier = frontier_view(st.frontier) if st is not None else []
+        if self.snap and self.snap.success_url and self.snap.success_url not in frontier:
+            frontier.insert(0, self.snap.success_url)
         coverage = {"pages_fetched": st.crawl_fetched if st is not None else 0,
                     "max_pages": st.max_pages if st is not None else 0}
         agent = {"calls_left": self.explorer.budget.calls_left
@@ -1321,6 +1327,11 @@ class RunSupervisor:
                                  work_order_id=job.wo_id,
                                  tool_call_id=job.tool_call_id)
         params = dict(job.params)
+        if job.tool == "auth.session_recover" and self.snap.success_url:
+            params.setdefault("probe_url", self.snap.success_url)
+            params.setdefault("browser_probe", True)
+            if self.snap.success_text_regex:
+                params.setdefault("success_text_regex", self.snap.success_text_regex)
         if job.tool == "api.operation.invoke" and isinstance(params.get("operation_ref"), str) \
                 and not isinstance(params.get("operation"), dict):
             async with self.factory() as session:
@@ -1348,7 +1359,7 @@ class RunSupervisor:
             recorded=netproject.RecordedView(self.factory, self.run_id),
             accounts=tuple(
                 (label, s["user"], {k: s.get(k) for k in
-                 ("login_url", "user_field", "password_field", "method")})
+                 ("login_url", "user_field", "password_field", "method", "body")})
                 for label, s in self._account_secrets.items()),
             account_credentials=(lambda label, _s=self._account_secrets:
                                  _s.get(label)), inventory=inventory)
@@ -1996,6 +2007,14 @@ class RunSupervisor:
         from src.greybox_web.tools.routes import examined_surface
         surf = examined_surface(endpoints)
         states = [coverage.AuthState(s) for s in (run.auth_states or [])]
+        visit_nodes = (await session.scalars(
+            select(GreyboxGraphNode).where(
+                GreyboxGraphNode.run_id == self.run_id,
+                GreyboxGraphNode.kind == "observation",
+                GreyboxGraphNode.key.like("browser.visit|%")))).all()
+        reached_app = authboundary.authenticated_application_visits(
+            [{"key": n.key, "facts": (n.data or {}).get("facts") or {}}
+             for n in visit_nodes], run.base_url)
         st = self.planner.state if self.planner is not None else None
         pending = int(await session.scalar(
             select(func.count()).select_from(GreyboxWorkOrder).where(
@@ -2046,6 +2065,32 @@ class RunSupervisor:
                 skills_available_not_loaded=sk_unloaded))
         accounts_unused = 0 if sk_scope.allow_auth_testing else \
             len(run.account_ids or [])
+        auth_gaps: list[str] = []
+        labels = set(self._account_secrets)
+        if labels and sk_scope.allow_auth_testing:
+            exchanges = (await session.execute(
+                select(GreyboxHttpExchange.url, GreyboxHttpExchange.identity,
+                       GreyboxHttpExchange.status_code).where(
+                    GreyboxHttpExchange.run_id == self.run_id,
+                    GreyboxHttpExchange.identity.in_(["anon", *labels]),
+                    GreyboxHttpExchange.status_code.isnot(None)))).all()
+            verified = authboundary.verified_account_requests(
+                [(url, identity, code) for url, identity, code in exchanges], labels)
+            for label in sorted(labels - verified):
+                auth_gaps.append(
+                    f"Account {label} never received a successful application response "
+                    "for a URL denied to anonymous traffic; authenticated coverage "
+                    "is unverified.")
+            if len(labels) > 1:
+                compared = int(await session.scalar(
+                    select(func.count()).select_from(GreyboxWorkOrder).where(
+                        GreyboxWorkOrder.run_id == self.run_id,
+                        GreyboxWorkOrder.tool == "authz.object",
+                        GreyboxWorkOrder.status == "done")) or 0)
+                if not compared:
+                    auth_gaps.append(
+                        "No authz.object comparison completed for the selected "
+                        "accounts; role coverage may be incomplete.")
         from src.greybox_web import secmodel_store
         mview = await secmodel_store.view(session, self.run_id)
         opened = await secmodel_store.open_signals(session, self.run_id, mview)
@@ -2055,6 +2100,7 @@ class RunSupervisor:
                                    f"intended access to {u['resource_type']} not "
                                    "established" for u in mview["unresolved"]),
             accounts_unused=accounts_unused,
+            extra_reasons=tuple(auth_gaps),
             skills=sk_items, skills_available_not_loaded=sk_unloaded,
             open_hypotheses=open_leads,
             endpoints=surf["endpoints"],
@@ -2067,7 +2113,8 @@ class RunSupervisor:
             gaps=pending,
             unverified_findings=unverified,
             identities=len(self.client.sessions()) if self.client else 0,
-            auth=authboundary.summarise(states),
+            auth=authboundary.summarise(
+                states, authenticated_application=bool(reached_app)),
             budget_stop=self._budget_stop or ("model" if self._model_budget_spent else None),
             stopped_by=None))
 

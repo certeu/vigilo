@@ -6,9 +6,10 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Badge, Breadcrumb, EmptyState, ErrorBoundary, ModeBadge, StatusBadge, TabPanel, Tabs } from "../../components/ui";
 import { greyboxApi } from "./api";
 import { NewGreyboxForm } from "./NewGreyboxForm";
+import { LoginValidationDialog } from "./LoginValidationDialog";
 import { formatDuration, newIdempotencyKey, shortId } from "./format";
 import { RelativeTime } from "./RelativeTime";
-import { RUN_TERMINAL, type RunSummary, type TargetRead } from "./types";
+import { RUN_TERMINAL, type LoginValidationEvent, type LoginValidationResponse, type RunSummary, type TargetRead } from "./types";
 import { NoModelNotice } from "./NewGreyboxForm";
 import { useStartRun } from "./useStartRun";
 import { useGreyboxConfig } from "./useGreyboxConfig";
@@ -57,13 +58,25 @@ export function TargetDetail() {
   const [pf, setPf] = useState<PreflightResult | null>(null);
   const [pfBusy, setPfBusy] = useState(false);
   const [pfError, setPfError] = useState<string | null>(null);
+  const [loginScreen, setLoginScreen] = useState("");
+  const [loginSuccessUrl, setLoginSuccessUrl] = useState("");
+  const [loginSuccessTextRegex, setLoginSuccessTextRegex] = useState("");
+  const [loginResult, setLoginResult] = useState<LoginValidationResponse | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginDialogOpen, setLoginDialogOpen] = useState(false);
+  const [loginSteps, setLoginSteps] = useState<Extract<LoginValidationEvent, { kind: "progress" }>[]>([]);
+  const loginController = useRef<AbortController | null>(null);
   const startRun = useStartRun();
   // One idempotency key per start intent: a retry after a network error reuses it.
   const startKey = useRef(newIdempotencyKey());
 
   const load = useCallback(async () => {
     try {
-      setTarget(await greyboxApi.target(id));
+      const loaded = await greyboxApi.target(id);
+      setTarget(loaded);
+      setLoginSuccessUrl(loaded.success_url || "");
+      setLoginSuccessTextRegex(loaded.success_text_regex || "");
       setLoadError(null);
     } catch (e) {
       setLoadError({
@@ -88,6 +101,8 @@ export function TargetDetail() {
   useEffect(() => {
     void load();
   }, [load, location.key]);
+
+  useEffect(() => () => loginController.current?.abort(), []);
 
   const setTab = (t: Tab) => {
     const next = new URLSearchParams(params);
@@ -122,6 +137,53 @@ export function TargetDetail() {
     } finally {
       setPfBusy(false);
     }
+  }
+
+  async function checkLogin() {
+    if (!target || !authorized) return;
+    const controller = new AbortController();
+    loginController.current = controller;
+    setLoginDialogOpen(true);
+    setLoginBusy(true);
+    setLoginError(null);
+    setLoginResult(null);
+    setLoginSteps([]);
+    try {
+      await greyboxApi.validateLoginStream(target.id, {
+        authorization_confirmed: true,
+        ...(loginScreen.trim() ? { login_url: loginScreen.trim() } : {}),
+        ...(loginSuccessUrl.trim() ? { success_url: loginSuccessUrl.trim() } : {}),
+        success_text_regex: loginSuccessTextRegex.trim(),
+      }, (event) => {
+        if (event.kind === "progress") setLoginSteps((steps) => [...steps, event]);
+        if (event.kind === "done") {
+          setLoginResult(event.result);
+          if (event.result.ok && event.result.success_url) {
+            setTarget((current) => current ? { ...current,
+              success_url: event.result.success_url,
+              success_text_regex: event.result.success_text_regex } : current);
+          }
+        }
+      }, controller.signal);
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        setLoginError(e instanceof ApiError && e.status === 429
+          ? "A login check is already running or finished moments ago. Try again shortly."
+          : e instanceof Error ? e.message : "Login check failed");
+      }
+    } finally {
+      if (loginController.current === controller) {
+        loginController.current = null;
+        setLoginBusy(false);
+      }
+    }
+  }
+
+  function closeLoginDialog() {
+    loginController.current?.abort();
+    loginController.current = null;
+    setLoginBusy(false);
+    setLoginDialogOpen(false);
   }
 
   async function toggleArchived() {
@@ -222,8 +284,8 @@ export function TargetDetail() {
                 )}
                 <dl className="mt-4 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
                   <div>
-                    <dt className="text-xs text-slate">Authentication</dt>
-                    <dd>{target.credential ? `Cookie: ${target.credential.label}` : "None (unauthenticated)"}</dd>
+                    <dt className="text-xs text-slate">Existing session cookie</dt>
+                    <dd>{target.credential ? `Cookie: ${target.credential.label}` : "None"}</dd>
                   </div>
                   {proxies && proxies.length > 0 && (
                     <div>
@@ -340,6 +402,31 @@ export function TargetDetail() {
                     )}
                   </div>
                 )}
+                {!configDisabled && !target.archived && (target.assessment_mode ?? "web") === "web" && (
+                  <div className="mt-4 border-t border-line pt-4">
+                    <h3 className="mb-1 text-sm font-semibold">Validate login only</h3>
+                    <p className="mb-3 text-xs text-slate">Tests the selected accounts within this target's scope. No analysis run or model call is started.</p>
+                    <label htmlFor={`${tabsId}-login-screen`} className="mb-1 block text-sm">Login screen URL (optional)</label>
+                    <input id={`${tabsId}-login-screen`} className="field mono" value={loginScreen}
+                      onChange={(e) => setLoginScreen(e.target.value)} placeholder={target.base_url} />
+                    <p className="mt-1 text-xs text-slate">Leave blank to use each account's configured sign-in URL or the target base URL. Relative paths are allowed.</p>
+                    <label htmlFor={`${tabsId}-login-success`} className="mb-1 mt-3 block text-sm">Successful login URL (optional)</label>
+                    <input id={`${tabsId}-login-success`} className="field mono" value={loginSuccessUrl}
+                      onChange={(e) => setLoginSuccessUrl(e.target.value)} placeholder="/thorns/dashboard" />
+                    <p className="mt-1 text-xs text-slate">Vigilo checks this page with each signed-in account. A confirmed URL is saved as a starting point and session check for future scans. Relative paths are allowed.</p>
+                    <label htmlFor={`${tabsId}-login-pattern`} className="mb-1 mt-3 block text-sm">Expected page text regex (optional)</label>
+                    <input id={`${tabsId}-login-pattern`} className="field mono" value={loginSuccessTextRegex}
+                      onChange={(e) => setLoginSuccessTextRegex(e.target.value)} placeholder="Welcome|Dashboard" />
+                    <p className="mt-1 text-xs text-slate">Matched against rendered visible text on the successful login page. A match adds confidence but does not replace the session check.</p>
+                    <button type="button" className="btn-primary mt-3 disabled:opacity-60"
+                      disabled={!authorized || loginBusy || !!active || !target.accounts?.length}
+                      onClick={checkLogin}>
+                      {loginBusy ? "Checking logins…" : "Validate login"}
+                    </button>
+                    {!target.accounts?.length && <p className="mt-2 text-xs text-slate">Select test accounts in the Edit tab first.</p>}
+                    {!authorized && <p className="mt-2 text-xs text-slate">Confirm authorisation above to validate login.</p>}
+                  </div>
+                )}
                 {startError && (
                   <>
                     <p role="alert" className="mt-3 text-sm text-severity-critical">{startError}</p>
@@ -413,6 +500,10 @@ export function TargetDetail() {
           onConfirm={remove}
           onCancel={() => setConfirmDelete(false)}
         />
+      )}
+      {loginDialogOpen && target && (
+        <LoginValidationDialog targetName={target.name} steps={loginSteps} busy={loginBusy}
+          error={loginError} result={loginResult} onClose={closeLoginDialog} />
       )}
     </div>
   );
