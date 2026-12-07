@@ -11,8 +11,17 @@ import { Tabs, TabPanel } from "../components/ui";
 import { NO_IMAGES, ReportView } from "../features/report/ReportView";
 import { ReportDownload } from "../features/report/ReportDownload";
 import type { ReportViewData } from "../features/report/model";
+import { followLogStream, type LogStreamState } from "./runLogStream";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
+
+const STREAM_LABEL: Record<LogStreamState, string | null> = {
+  connecting: "connecting…",
+  live: "live",
+  reconnecting: "connection lost, reconnecting…",
+  finished: null,
+  disconnected: "not connected, reload the page",
+};
 
 // One log entry as served by /runs/{id}/logs/stream. Runs with a structured
 // event log carry their trace-rail `step` and `level`; runs recorded before the
@@ -101,6 +110,7 @@ export function RunDetail() {
   const [confirmStop, setConfirmStop] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [entries, setEntries] = useState<LogEntry[]>([]);
+  const [stream, setStream] = useState<LogStreamState>("connecting");
   const [showAgentOutput, setShowAgentOutput] = useState(false);
   const [selectedPhase, setSelectedPhase] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
@@ -152,33 +162,22 @@ export function RunDetail() {
     return () => { active = false; clearInterval(t); };
   }, [id, job]);
 
+  // Live log; reconnects after a dropped connection until the run is over.
+  const finished = useRef(false);
+  finished.current = run ? TERMINAL.has(run.status) : false;
   useEffect(() => {
     if (!id) return;
+    setEntries([]); // another run: never show the previous one's log
     const controller = new AbortController();
-    (async () => {
-      const resp = await fetch(`/api/runs/${id}/logs/stream`, {
-        headers: { Authorization: `Bearer ${getToken()}` },
-        signal: controller.signal,
-      });
-      if (!resp.body) return;
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const events = buf.split("\n\n");
-        buf = events.pop() ?? "";
-        for (const ev of events) {
-          const dataLine = ev.split("\n").find((l) => l.startsWith("data:"));
-          if (dataLine) {
-            const text = dataLine.slice(5).trim();
-            if (text && text !== "{}") setEntries((prev) => [...prev, parseEntry(text)]);
-          }
-        }
-      }
-    })().catch(() => {});
+    void followLogStream({
+      url: `/api/runs/${id}/logs/stream`,
+      token: getToken,
+      parse: parseEntry,
+      onEntries: setEntries,
+      onState: setStream,
+      isFinished: () => finished.current,
+      signal: controller.signal,
+    });
     return () => controller.abort();
   }, [id]);
 
@@ -400,6 +399,15 @@ export function RunDetail() {
             <span className="text-xs font-semibold uppercase tracking-wide text-slate">
               Evidence / logs
               {selectedPhase ? ` · ${railSteps.find((s) => s.key === selectedPhase)?.label ?? selectedPhase}` : ""}
+              {STREAM_LABEL[stream] && (
+                <span
+                  role="status"
+                  className={`ml-2 font-normal normal-case tracking-normal ${
+                    stream === "live" ? "text-slate" : "text-severity-medium"}`}
+                >
+                  · {STREAM_LABEL[stream]}
+                </span>
+              )}
             </span>
             <div className="flex items-center gap-4">
               <label className="flex items-center gap-1.5 text-xs text-slate">
