@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import uuid
+from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -27,7 +28,7 @@ from src.webapi.models import (
 )
 from src.webapi.notifications import Mailer, build_completion_message
 from src.webapi.reports import read_report
-from src.webapi.schemas import RunRead
+from src.webapi.schemas import RunRead, StagesRead
 from src.webapi.settings import get_settings
 
 router = APIRouter(tags=["runs"])
@@ -134,7 +135,9 @@ def run_to_read(r: Run) -> RunRead:
         trigger_type=r.trigger_type, status=r.status, current_phase=r.current_phase,
         session_id=r.session_id, workflow_id=r.workflow_id,
         total_cost_usd=r.total_cost_usd, error_summary=r.error_summary,
-        commit_sha=r.commit_sha,
+        commit_sha=r.commit_sha, stage_preset=r.stage_preset,
+        stages=None if r.stages is None else StagesRead(**asdict(r.stages)),
+        target_url=r.target_url,
         started_at=r.started_at, finished_at=r.finished_at, created_at=r.created_at,
     )
 

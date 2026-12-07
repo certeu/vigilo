@@ -125,11 +125,20 @@ export interface Package {
   fixed_version: string | null;
   repos?: number;
 }
+/** The optional pipeline stages, switched one by one. */
+export interface Stages {
+  run_sca: boolean;
+  run_integrity: boolean;
+  run_remediation: boolean;
+}
 export interface Job {
   id: string;
+  created_by: string;
   repository_id: string;
   name: string;
+  /** The preset matching ``stages``, or "custom". */
   stage_preset: string;
+  stages: Stages;
   target_url: string | null;
   /** One of the owner's cookie_header credentials used to test the live target logged in. */
   target_credential_id?: string | null;
@@ -155,6 +164,10 @@ export interface Run {
   total_cost_usd: number | null;
   error_summary: string | null;
   commit_sha: string | null;
+  /** The job's stages and target when the run was created; null on older runs. */
+  stage_preset?: string | null;
+  stages?: Stages | null;
+  target_url?: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -245,6 +258,8 @@ export interface GlobalMetrics {
 export interface TraceRailConfig {
   steps: { key: string; label: string }[];
   presets: Record<string, string[]>;
+  /** Which stage feeds which step, and the switch that drops it (null: always runs). */
+  stages?: { key: string; step: string; toggle: string | null }[];
   phase_to_step: Record<string, string>;
   agent_to_step: Record<string, string>;
 }
