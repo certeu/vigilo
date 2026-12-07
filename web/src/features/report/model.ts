@@ -98,6 +98,8 @@ export interface ReportViewData {
   root_causes?: RootCause[];
   models?: string[];
   live_target?: string;
+  /** False when the run did not check third-party libraries (no supply-chain analysis). */
+  dependencies_checked?: boolean;
   meta?: ReportMeta;
 }
 

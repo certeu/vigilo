@@ -265,6 +265,10 @@ def build_report_view(data_dir: str, session_id: str, commit: str = "") -> dict 
         "root_causes": report_parse.root_causes(report_md),
         "models": report_parse.models(report_md),
         "live_target": report_parse.live_target(report_md),
+        # False when the run did not check its third-party libraries (supply-chain
+        # analysis switched off, or it failed): "0 dependency issues" would read as a
+        # clean result.
+        "dependencies_checked": isinstance(sca_doc, dict) or bool(_list(index["by_type"].get("supply_chain"))),
     }
 
 

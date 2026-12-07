@@ -116,6 +116,7 @@ def page_data(view: dict, *, name: str, commit: str = "", branch: str = "", sour
         "date": f"{finished_at.day} {finished_at:%B %Y}" if finished_at else "",
         "live_target": view.get("live_target", ""),
         "models": view.get("models", []),
+        "dependencies_checked": view.get("dependencies_checked", True),
         "scope_html": [_render(p) for p in summary.get("scope", [])],
         "risks_html": [_render(p) for p in summary.get("risks", [])],
         "priorities_html": [_render(p) for p in summary.get("priorities", [])],
