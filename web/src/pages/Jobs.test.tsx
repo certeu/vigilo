@@ -14,6 +14,7 @@ vi.mock("../components/ui", () => ({
 
 const job = {
   id: "j1", name: "nightly", repository_id: "r1", stage_preset: "vuln_patch",
+  stages: { run_sca: false, run_integrity: false, run_remediation: true },
   target_url: "https://app.example/start", target_credential_id: "c1", notify_email: true,
 } as unknown as Job;
 const cookies = [{ id: "c1", label: "staging session", kind: "cookie_header" }] as unknown as Credential[];
@@ -37,6 +38,14 @@ describe("job editing", () => {
     expect(html).toMatch(/<option value="vuln_patch" selected="">/);
   });
 
+  it("starts from the job's preset when an older API sends no stages", () => {
+    const old = { ...job, stage_preset: "full", stages: undefined } as unknown as Job;
+    const html = renderToString(createElement(MemoryRouter, null,
+      createElement(EditJobDrawer, { job: old, repoName: "acme-api", cookies, isOwner: true, onClose: () => {}, onSaved: () => {} })));
+    expect(html).toMatch(/id="edit-job-preset-run_sca" checked=""/);
+    expect(html).toMatch(/<option value="full" selected="">/);
+  });
+
   it("offers someone else's job only the owner's cookie or none", () => {
     const html = renderToString(createElement(MemoryRouter, null,
       createElement(EditJobDrawer, { job, repoName: "acme-api", cookies, isOwner: false, onClose: () => {}, onSaved: () => {} })));
@@ -46,8 +55,8 @@ describe("job editing", () => {
   });
 
   it("sends the target only when changed, and the cookie with every changed target", () => {
-    const f = { name: "nightly", preset: "vuln_patch", targetUrl: "https://app.example/start", credentialId: "c1", notifyEmail: true };
-    expect(editBody(job, f)).toEqual({ name: "nightly", stage_preset: "vuln_patch", notify_email: true });
+    const f = { name: "nightly", stages: job.stages, targetUrl: "https://app.example/start", credentialId: "c1", notifyEmail: true };
+    expect(editBody(job, f)).toEqual({ name: "nightly", stages: job.stages, notify_email: true });
     // Same cookie selected again after a host change: it must be sent, or the API drops it.
     expect(editBody(job, { ...f, targetUrl: "https://new.example" })).toMatchObject(
       { target_url: "https://new.example", target_credential_id: "c1" });

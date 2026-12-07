@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from typing import Protocol, runtime_checkable
 
-from src.types.stages import stages_for_preset
+from src.types.stages import StageSelection
 from src.webapi.models import Job, Repository, Run
 
 
@@ -42,6 +42,10 @@ class _JobAsOfRun:
         self._job, self._run = job, run
 
     @property
+    def stages(self) -> StageSelection:
+        return self._run.stages
+
+    @property
     def stage_preset(self) -> str:
         return self._run.stage_preset
 
@@ -61,22 +65,20 @@ def job_as_of_run(run: Run, job: Job):
     """The job as the run must see it: with the target URL, stages and session cookie
     stored on the run when it was created, so editing the job after triggering changes
     neither what a queued run scans nor how an earlier run is shown. A run without
-    its own copy (no ``stage_preset``) sees the job as it is."""
-    if getattr(run, "stage_preset", None) is None:
+    its own copy (no stages) sees the job as it is."""
+    if getattr(run, "stages", None) is None:
         return job
     return _JobAsOfRun(job, run)
 
 
 def build_stages_payload(job: Job) -> dict:
-    """Materialize the job's preset into the flag-dict passed as PipelineInput.stages.
+    """The job's stage selection as the flag-dict passed as PipelineInput.stages.
 
     Only the optional stages are selectable: supply-chain analysis (``run_sca``),
     integrity analysis (``run_integrity``) and remediation (``run_remediation``);
-    preflight, survey, plan, investigate, prove, review and report always run. Goes
-    through stages_for_preset so the API never sends a raw preset the workflow would
-    have to trust blindly.
+    preflight, survey, plan, investigate, prove, review and report always run.
     """
-    sel = stages_for_preset(job.stage_preset)
+    sel = job.stages
     return {
         "run_sca": sel.run_sca,
         "run_integrity": sel.run_integrity,

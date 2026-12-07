@@ -15,7 +15,7 @@ from src.pipeline.stages import (
     step_for_actor,
     step_for_stage,
 )
-from src.types.stages import VALID_PRESETS, stages_for_preset
+from src.types.stages import VALID_PRESETS, StageSelection, stages_for_preset
 
 STEP_ORDER: list[tuple[str, str]] = list(STEPS)
 
@@ -24,9 +24,8 @@ PHASE_TO_STEP: dict[str, str] = stage_to_step_map()
 AGENT_TO_STEP: dict[str, str] = actor_to_step_map()
 
 
-def _steps_for_preset(preset: str) -> list[str]:
-    """Ordered step keys that actually run for a preset."""
-    sel = stages_for_preset(preset)
+def steps_for(sel: StageSelection) -> list[str]:
+    """Ordered step keys that actually run for a stage selection."""
     keys: list[str] = []
     for stage in STAGES:
         if stage.toggle and not getattr(sel, stage.toggle, True):
@@ -36,7 +35,7 @@ def _steps_for_preset(preset: str) -> list[str]:
     return [k for k, _ in STEPS if k in keys]
 
 
-PRESET_STEPS: dict[str, list[str]] = {p: _steps_for_preset(p) for p in VALID_PRESETS}
+PRESET_STEPS: dict[str, list[str]] = {p: steps_for(stages_for_preset(p)) for p in VALID_PRESETS}
 
 
 def step_for_marker(identifier: str | None) -> str | None:
@@ -49,6 +48,9 @@ def trace_rail_config() -> dict:
     return {
         "steps": [{"key": k, "label": lbl} for k, lbl in STEP_ORDER],
         "presets": PRESET_STEPS,
+        # Which stage feeds which step, and the switch that turns it off (if any), so
+        # the UI can work out the steps of any stage selection, not just a preset's.
+        "stages": [{"key": s.key, "step": s.step, "toggle": s.toggle} for s in STAGES],
         "phase_to_step": PHASE_TO_STEP,
         "agent_to_step": AGENT_TO_STEP,
     }

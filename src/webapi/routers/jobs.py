@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import asdict, replace
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,10 +14,11 @@ from src.webapi.auth.deps import current_active_user
 from src.webapi.db import get_async_session
 from src.webapi.engine.base import ExecutionEngine
 from src.webapi.engine.provider import get_engine
+from src.types.stages import StageSelection, stages_for_preset
 from src.webapi.models import ROLE_ADMIN, RUN_QUEUED, Credential, Job, Repository, Run, User
 from src.webapi.routers.runs import run_to_read
 from src.webapi.runsvc import create_and_maybe_start
-from src.webapi.schemas import JobCreate, JobRead, JobUpdate, RunRead
+from src.webapi.schemas import JobCreate, JobRead, JobUpdate, RunRead, Stages, StagesRead
 
 router = APIRouter(tags=["jobs"])
 
@@ -24,7 +26,8 @@ router = APIRouter(tags=["jobs"])
 def _to_read(j: Job) -> JobRead:
     return JobRead(
         id=j.id, created_by=j.created_by, repository_id=j.repository_id, name=j.name,
-        stage_preset=j.stage_preset, target_url=j.target_url,
+        stage_preset=j.stage_preset, stages=StagesRead(**asdict(j.stages)),
+        target_url=j.target_url,
         target_credential_id=j.target_credential_id,
         notify_email=j.notify_email, pipeline_overrides=j.pipeline_overrides,
         created_at=j.created_at,
@@ -51,6 +54,15 @@ async def _check_target_credential(
             status_code=422,
             detail="A cookie credential needs a target URL: cookies only apply to a live app",
         )
+
+
+def _stage_selection(base: StageSelection, preset: str | None,
+                     stages: Stages | None) -> StageSelection:
+    """``base``, replaced by ``preset`` if given, then adjusted by the switches given."""
+    sel = stages_for_preset(preset) if preset is not None else base
+    if stages is not None:
+        sel = replace(sel, **stages.model_dump(exclude_none=True))
+    return sel
 
 
 def _origin(url: str | None) -> tuple[str, str, int] | None:
@@ -87,11 +99,14 @@ async def create_job(
         session, user.id, payload.target_credential_id, payload.target_url)
     job = Job(
         created_by=user.id, repository_id=payload.repository_id, name=payload.name,
-        stage_preset=payload.stage_preset, target_url=payload.target_url,
+        target_url=payload.target_url,
         target_credential_id=payload.target_credential_id,
         notify_email=payload.notify_email,
         pipeline_overrides=payload.pipeline_overrides or {},
     )
+    job.stages = _stage_selection(
+        StageSelection(run_sca=False, run_integrity=False, run_remediation=False),
+        payload.stage_preset, payload.stages)
     session.add(job)
     await session.commit()
     await session.refresh(job)
@@ -150,8 +165,8 @@ async def update_job(
         )
     if data.get("name") is not None:
         job.name = data["name"]
-    if data.get("stage_preset") is not None:
-        job.stage_preset = data["stage_preset"]
+    if payload.stage_preset is not None or payload.stages is not None:
+        job.stages = _stage_selection(job.stages, payload.stage_preset, payload.stages)
     if "target_url" in data:
         new_origin = _origin(data["target_url"])
         if new_origin != _origin(job.target_url):

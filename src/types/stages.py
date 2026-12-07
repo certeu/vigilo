@@ -21,6 +21,10 @@ PRESET_VULN_PATCH = "vuln_patch"
 PRESET_FULL = "full"
 
 VALID_PRESETS = (PRESET_VULN, PRESET_VULN_PATCH, PRESET_FULL)
+# What the API reports for a selection that matches no preset.
+PRESET_CUSTOM = "custom"
+# The selectable stages, as stored on jobs and runs.
+STAGE_FLAGS = ("run_sca", "run_integrity", "run_remediation")
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,14 @@ def stages_for_preset(preset: str) -> StageSelection:
     raise ValueError(
         f"Unknown stage preset {preset!r}; expected one of {VALID_PRESETS}"
     )
+
+
+def preset_for(sel: StageSelection) -> str:
+    """The preset whose stages are ``sel``, or ``custom``."""
+    for preset in VALID_PRESETS:
+        if stages_for_preset(preset) == sel:
+            return preset
+    return PRESET_CUSTOM
 
 
 def resolve_stages(raw: object) -> StageSelection:

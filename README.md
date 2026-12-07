@@ -114,8 +114,8 @@ HTML file to share with the code owners.
 ![White-box report: summary, severity and confidence, proposed fixes](docs/images/whitebox-report.png)
 
 Agents coordinate through an append-only **findings ledger**, not by talking to each
-other. Presets: `vuln` (findings), `vuln_patch` (+ patches), `full` (+ supply-chain and
-integrity). Fix branches can be pushed to GitLab as merge requests; the token never
+other. Supply-chain analysis, integrity analysis and patches can each be switched on
+per job; presets: `vuln` (findings), `vuln_patch` (+ patches), `full` (all three). Fix branches can be pushed to GitLab as merge requests; the token never
 reaches the agent.
 
 ![A finished white-box run: trace, evidence log and report](docs/images/run-in-progress.png)

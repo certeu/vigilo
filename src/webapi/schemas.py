@@ -8,11 +8,11 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi_users import schemas
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from src.webapi.models import ROLE_USER
 from src.types.config import RETRY_PRESETS as _RETRY_PRESETS, PipelineConfig
-from src.types.stages import VALID_PRESETS
+from src.types.stages import PRESET_CUSTOM, VALID_PRESETS
 
 
 class UserRead(schemas.BaseUser[uuid.UUID]):
@@ -322,10 +322,39 @@ def _job_target_url(v: str | None) -> str | None:
     return v
 
 
+class Stages(BaseModel):
+    """The optional pipeline stages, switched on or off one by one. In a request an
+    omitted switch keeps its value (from ``stage_preset`` if the request names one,
+    else the job's; off for a new job)."""
+
+    model_config = ConfigDict(extra="forbid")
+    run_sca: bool | None = None          # supply-chain analysis
+    run_integrity: bool | None = None    # code integrity analysis
+    run_remediation: bool | None = None  # fix branches / patches
+
+
+class StagesRead(BaseModel):
+    run_sca: bool
+    run_integrity: bool
+    run_remediation: bool
+
+
+def _job_preset(v: str | None) -> str | None:
+    # "custom" is what a job with no matching preset reads back: a client that sends
+    # back what it read must not fail on it. It names no preset (the switches decide).
+    if v == PRESET_CUSTOM:
+        return None
+    if v is not None and v not in VALID_PRESETS:
+        raise ValueError(f"stage_preset must be one of {VALID_PRESETS} (or {PRESET_CUSTOM!r})")
+    return v
+
+
 class JobCreate(BaseModel):
     repository_id: uuid.UUID
     name: str
-    stage_preset: str
+    # A preset, the stages one by one, or both (the stages then adjust the preset).
+    stage_preset: str | None = None
+    stages: Stages | None = None
     target_url: str | None = None
     # One of the caller's cookie_header credentials: the run's agents (except the
     # planner) test the live target logged in with it. Requires target_url.
@@ -343,9 +372,13 @@ class JobCreate(BaseModel):
     @field_validator("stage_preset")
     @classmethod
     def _valid_preset(cls, v):
-        if v not in VALID_PRESETS:
-            raise ValueError(f"stage_preset must be one of {VALID_PRESETS}")
-        return v
+        return _job_preset(v)
+
+    @model_validator(mode="after")
+    def _stages_given(self):
+        if self.stage_preset is None and self.stages is None:
+            raise ValueError("give stage_preset, stages or both")
+        return self
 
     @field_validator("name")
     @classmethod
@@ -361,6 +394,7 @@ class JobCreate(BaseModel):
 class JobUpdate(BaseModel):
     name: str | None = None
     stage_preset: str | None = None
+    stages: Stages | None = None
     # Send "" or null to make the job source-only (this also clears the cookie
     # credential). A new origin clears the cookie unless the same request selects one.
     target_url: str | None = None
@@ -377,9 +411,7 @@ class JobUpdate(BaseModel):
     @field_validator("stage_preset")
     @classmethod
     def _valid_preset(cls, v):
-        if v is not None and v not in VALID_PRESETS:
-            raise ValueError(f"stage_preset must be one of {VALID_PRESETS}")
-        return v
+        return _job_preset(v)
 
     @field_validator("target_url")
     @classmethod
@@ -397,7 +429,9 @@ class JobRead(BaseModel):
     created_by: uuid.UUID
     repository_id: uuid.UUID
     name: str
+    # The preset matching ``stages``, or "custom".
     stage_preset: str
+    stages: StagesRead
     target_url: str | None
     target_credential_id: uuid.UUID | None = None
     notify_email: bool = False
@@ -419,6 +453,7 @@ class RunRead(BaseModel):
     commit_sha: str | None = None
     # The job's settings when the run was created (None on runs from before that).
     stage_preset: str | None = None
+    stages: StagesRead | None = None
     target_url: str | None = None
     started_at: datetime | None
     finished_at: datetime | None

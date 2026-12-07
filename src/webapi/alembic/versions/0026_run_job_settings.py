@@ -38,6 +38,12 @@ def upgrade() -> None:
                 batch.create_foreign_key(_FK, "credentials", ["target_credential_id"], ["id"])
     # Runs from before: jobs could not be edited then, so the job's values are the ones
     # the run was created with. Only runs without their own copy yet.
+    # A database created from newer models has no jobs.stage_preset (0027), and its
+    # runs no runs.stage_preset to fill: nothing to copy then.
+    cols, _fks = _runs()
+    job_cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("jobs")}
+    if "stage_preset" not in cols or "stage_preset" not in job_cols:
+        return
     sub = "(SELECT jobs.{0} FROM jobs WHERE jobs.id = runs.job_id)"
     op.execute(
         "UPDATE runs SET " + ", ".join(f"{c} = {sub.format(c)}" for c in _COLS)
