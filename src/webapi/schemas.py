@@ -417,6 +417,9 @@ class RunRead(BaseModel):
     total_cost_usd: float | None
     error_summary: str | None
     commit_sha: str | None = None
+    # The job's settings when the run was created (None on runs from before that).
+    stage_preset: str | None = None
+    target_url: str | None = None
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime

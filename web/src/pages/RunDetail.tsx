@@ -242,7 +242,8 @@ export function RunDetail() {
 
   // Resolve the rail steps for this preset and the active step from current_phase,
   // both via the backend config (no hardcoded phase list or name guessing).
-  const preset = job?.stage_preset ?? "full";
+  // The run's own stages: its job may have been edited since.
+  const preset = run.stage_preset ?? job?.stage_preset ?? "full";
   const railSteps: RailPhase[] = rail
     ? (rail.presets[preset] ?? rail.presets.full ?? []).map((k) => ({
         key: k,
@@ -257,7 +258,7 @@ export function RunDetail() {
         <StatusDot status={run.status} />
         <h1 className="text-xl font-semibold">Run {run.id.slice(0, 8)}</h1>
         <span className="mono text-sm text-slate">
-          {job?.stage_preset} · {statusLabel(run.status)}
+          {run.stage_preset ?? job?.stage_preset} · {statusLabel(run.status)}
           {run.total_cost_usd != null ? ` · $${run.total_cost_usd.toFixed(2)}` : ""}
           {run.commit_sha ? ` · commit ${run.commit_sha.slice(0, 8)}` : ""}
         </span>

@@ -34,6 +34,39 @@ def new_run_identity() -> tuple[uuid.UUID, str, str]:
     return run_id, f"web-{short}", f"vigilo-{short}"
 
 
+class _JobAsOfRun:
+    """A job seen through one of its runs: the scan settings the run was created
+    with, everything else (owner, repository, overrides) from the job."""
+
+    def __init__(self, job: Job, run: Run) -> None:
+        self._job, self._run = job, run
+
+    @property
+    def stage_preset(self) -> str:
+        return self._run.stage_preset
+
+    @property
+    def target_url(self) -> str | None:
+        return self._run.target_url
+
+    @property
+    def target_credential_id(self) -> uuid.UUID | None:
+        return self._run.target_credential_id
+
+    def __getattr__(self, name: str):
+        return getattr(self._job, name)
+
+
+def job_as_of_run(run: Run, job: Job):
+    """The job as the run must see it: with the target URL, stages and session cookie
+    stored on the run when it was created, so editing the job after triggering changes
+    neither what a queued run scans nor how an earlier run is shown. A run without
+    its own copy (no ``stage_preset``) sees the job as it is."""
+    if getattr(run, "stage_preset", None) is None:
+        return job
+    return _JobAsOfRun(job, run)
+
+
 def build_stages_payload(job: Job) -> dict:
     """Materialize the job's preset into the flag-dict passed as PipelineInput.stages.
 

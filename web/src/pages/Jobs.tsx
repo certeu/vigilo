@@ -310,8 +310,9 @@ export function Jobs() {
 
 // The PATCH body for the drawer's fields. The target URL goes only when changed (a
 // value stored before targets were validated must not block renaming the job). The
-// cookie goes when changed and whenever the target's origin changes: the API drops
-// the cookie on a new origin unless the request selects it again.
+// cookie goes when changed and whenever the target does: the API drops the cookie on
+// a new origin unless the request selects it again, and it decides that with its own
+// URL parser, which need not agree with the browser's.
 export function editBody(
   job: Job,
   f: { name: string; preset: string; targetUrl: string; credentialId: string; notifyEmail: boolean },
@@ -324,9 +325,25 @@ export function editBody(
     notify_email: f.notifyEmail,
   };
   if (target !== (job.target_url ?? null)) body.target_url = target;
-  if (cookie !== (job.target_credential_id ?? null) || originOf(target ?? "") !== originOf(job.target_url ?? ""))
+  if (cookie !== (job.target_credential_id ?? null) || "target_url" in body)
     body.target_credential_id = cookie;
   return body;
+}
+
+// The drawer's cookie selection after the target changes from ``prev`` to ``next``.
+// Leaving the job's saved origin clears it; coming back offers the job's cookie again,
+// unless the user chose in the select meanwhile (``picked``: "None" stays "None").
+// Compared with the saved target, not with the previous keystroke, so editing the
+// URL back and forth keeps the owner's cookie.
+export function cookieAfterTargetChange(
+  job: Job, prev: string, next: string, current: string, picked = false,
+): string {
+  const saved = originOf(job.target_url ?? "");
+  const was = originOf(prev) === saved;
+  const is = originOf(next) === saved;
+  if (was && !is) return "";
+  if (!was && is && current === "" && !picked) return job.target_credential_id ?? "";
+  return current;
 }
 
 // Edits a job's name, stages, live target, session cookie and report email. The
@@ -352,6 +369,7 @@ export function EditJobDrawer({
   const [preset, setPreset] = useState(job.stage_preset);
   const [targetUrl, setTargetUrl] = useState(job.target_url ?? "");
   const [credentialId, setCredentialId] = useState(job.target_credential_id ?? "");
+  const [picked, setPicked] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState(job.notify_email);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -359,7 +377,7 @@ export function EditJobDrawer({
   const sameOrigin = originOf(targetUrl) === originOf(job.target_url ?? "");
 
   function changeTarget(value: string) {
-    if (originOf(value) !== originOf(targetUrl)) setCredentialId("");
+    setCredentialId(cookieAfterTargetChange(job, targetUrl, value, credentialId, picked));
     setTargetUrl(value);
   }
 
@@ -415,7 +433,7 @@ export function EditJobDrawer({
         <div>
           <label htmlFor="edit-job-cookie" className="mb-1 block text-sm text-slate">Session cookie</label>
           <select id="edit-job-cookie" className="field" value={hasTarget ? credentialId : ""}
-                  onChange={(e) => setCredentialId(e.target.value)} disabled={!hasTarget}>
+                  onChange={(e) => { setCredentialId(e.target.value); setPicked(true); }} disabled={!hasTarget}>
             <option value="">None: test the live app unauthenticated</option>
             {isOwner
               ? cookies.map((c) => (

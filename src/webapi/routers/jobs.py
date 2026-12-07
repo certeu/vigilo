@@ -5,7 +5,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.webapi.acl import accessible_repo_ids, require_repo_access
@@ -13,7 +13,7 @@ from src.webapi.auth.deps import current_active_user
 from src.webapi.db import get_async_session
 from src.webapi.engine.base import ExecutionEngine
 from src.webapi.engine.provider import get_engine
-from src.webapi.models import ROLE_ADMIN, Credential, Job, Repository, User
+from src.webapi.models import ROLE_ADMIN, RUN_QUEUED, Credential, Job, Repository, Run, User
 from src.webapi.routers.runs import run_to_read
 from src.webapi.runsvc import create_and_maybe_start
 from src.webapi.schemas import JobCreate, JobRead, JobUpdate, RunRead
@@ -138,6 +138,7 @@ async def update_job(
     if job.created_by != user.id and user.role != ROLE_ADMIN:
         raise HTTPException(status_code=403, detail="Not your job")
     data = payload.model_dump(exclude_unset=True)
+    old_cookie = job.target_credential_id
     if (data.get("target_credential_id") is not None and user.id != job.created_by
             and data["target_credential_id"] != job.target_credential_id):
         # Only the owner picks the session cookie: whoever else edits the job can
@@ -172,6 +173,14 @@ async def update_job(
         await _check_target_credential(
             session, job.created_by, data["target_credential_id"], job.target_url)
         job.target_credential_id = data["target_credential_id"]
+    if old_cookie is not None and job.target_credential_id != old_cookie:
+        # Queued runs keep a copy of the job's settings, but a cookie taken off the job
+        # is taken off them too: dropping it must stop its use. (A newly selected one
+        # is not passed on: those runs keep the target they were triggered for.)
+        await session.execute(
+            update(Run).where(Run.job_id == job.id, Run.status == RUN_QUEUED,
+                              Run.target_credential_id == old_cookie)
+            .values(target_credential_id=None))
     if "notify_email" in data:
         job.notify_email = bool(data["notify_email"])
     if data.get("pipeline_overrides") is not None:

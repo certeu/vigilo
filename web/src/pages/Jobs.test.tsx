@@ -4,7 +4,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import type { Credential, Job } from "../api/client";
-import { EditJobDrawer, editBody, originOf } from "./Jobs";
+import { EditJobDrawer, cookieAfterTargetChange, editBody, originOf } from "./Jobs";
 
 // The real Drawer portals into document.body, which a server render does not have.
 vi.mock("../components/ui", () => ({
@@ -45,14 +45,33 @@ describe("job editing", () => {
     expect(html).toContain("Only the job&#x27;s owner can select a session cookie");
   });
 
-  it("sends the target only when changed and the cookie whenever the origin changes", () => {
+  it("sends the target only when changed, and the cookie with every changed target", () => {
     const f = { name: "nightly", preset: "vuln_patch", targetUrl: "https://app.example/start", credentialId: "c1", notifyEmail: true };
     expect(editBody(job, f)).toEqual({ name: "nightly", stage_preset: "vuln_patch", notify_email: true });
     // Same cookie selected again after a host change: it must be sent, or the API drops it.
     expect(editBody(job, { ...f, targetUrl: "https://new.example" })).toMatchObject(
       { target_url: "https://new.example", target_credential_id: "c1" });
-    expect(editBody(job, { ...f, targetUrl: "https://app.example/other" })).not.toHaveProperty("target_credential_id");
+    // A changed target always carries the cookie: the API decides "same origin" with its
+    // own parser, and the page must not show a cookie the API dropped.
+    expect(editBody(job, { ...f, targetUrl: "https://app.example/other" })).toMatchObject(
+      { target_url: "https://app.example/other", target_credential_id: "c1" });
     expect(editBody(job, { ...f, targetUrl: " " })).toMatchObject({ target_url: null, target_credential_id: null });
     expect(editBody(job, { ...f, credentialId: "" })).toMatchObject({ target_credential_id: null });
+  });
+
+  it("keeps the owner's cookie when the target is edited back to the job's origin", () => {
+    // Typing through another host and back: compared with the saved target each time.
+    let c = "c1", t = job.target_url as string;
+    for (const next of ["https://app.exampl", "https://app.example", "https://app.example/other"]) {
+      c = cookieAfterTargetChange(job, t, next, c);
+      t = next;
+    }
+    expect(c).toBe("c1");
+    expect(cookieAfterTargetChange(job, job.target_url as string, "https://new.example", "c1")).toBe("");
+    // A cookie picked for the new host stays while the host is edited further.
+    expect(cookieAfterTargetChange(job, "https://new.example", "https://new.example/x", "c2")).toBe("c2");
+    expect(cookieAfterTargetChange(job, "https://new.example", "https://app.example", "c2")).toBe("c2");
+    // "None" chosen in the select stays "None" on the way back.
+    expect(cookieAfterTargetChange(job, "https://new.example", "https://app.example", "", true)).toBe("");
   });
 });
