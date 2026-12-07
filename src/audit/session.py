@@ -234,6 +234,13 @@ class AuditSession:
         assert self._events is not None
         self._events.stage(stage, event, **data)
 
+    async def note(self, stage: str, actor: str, msg: str, level: str = "info",
+                   **data: object) -> None:
+        """Record a run note (see :meth:`EventLog.note`)."""
+        await self._ensure_initialized()
+        assert self._events is not None
+        self._events.note(stage, actor, msg, level, **data)
+
     async def log_phase_start(self, phase: str) -> None:
         await self.log_stage(phase, "start")
 
