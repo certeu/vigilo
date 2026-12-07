@@ -39,7 +39,9 @@ from src.ai.executor import (
     _reap,
     _parse_stream_line,
     _write_error_log,
+    echo,
 )
+from src.audit.redact import redact
 
 from src.ai.envguard import strip_secret_env  # noqa: E402
 
@@ -178,7 +180,7 @@ async def execute(
                     "Agent=%s idle for %.0fs with no stdout — killing subprocess",
                     agent_name, idle_timeout_s,
                 )
-                print(
+                echo(
                     f"{prefix} IDLE TIMEOUT: no output for {int(idle_timeout_s)}s, "
                     f"killing subprocess"
                 )
@@ -217,7 +219,7 @@ async def execute(
                 if text.strip():
                     text_chunks.append(text)
                     for line in text.strip().split("\n"):
-                        print(f"{prefix} {line}")
+                        echo(f"{prefix} {line}")
                     if on_stream:
                         await on_stream(agent_name, turn_count, text)
 
@@ -229,9 +231,9 @@ async def execute(
                 title = state.get("title", "")
                 label = title or tool_name
                 if status == "completed":
-                    print(f"{prefix} <- {label}")
+                    echo(f"{prefix} <- {label}")
                 else:
-                    print(f"{prefix} -> {label}")
+                    echo(f"{prefix} -> {label}")
                 if on_stream:
                     await on_stream(
                         agent_name, turn_count,
@@ -248,7 +250,7 @@ async def execute(
                 output_tokens += tokens.get("output", 0) + tokens.get("reasoning", 0)
                 reason = part.get("reason", "")
                 total_tok = tokens.get("total", input_tokens + output_tokens)
-                print(
+                echo(
                     f"{prefix} step done ({reason}) — "
                     f"{total_tok} tokens this step"
                 )
@@ -258,7 +260,8 @@ async def execute(
                 last_error, err_status = flatten_error(
                     part.get("error") or part.get("message") or msg.get("error") or str(msg))
                 error_status = err_status or error_status
-                print(f"{prefix} ERROR: {last_error}")
+                last_error = redact(last_error)  # also logged below
+                echo(f"{prefix} ERROR: {last_error}")
                 logger.warning(
                     "Stream error from agent=%s: %s", agent_name, last_error
                 )
@@ -310,7 +313,7 @@ async def execute(
             error_status=error_status,
         )
 
-    print(
+    echo(
         f"{prefix} done -- {turn_count} turns, "
         f"${cost_usd:.4f}, {input_tokens + output_tokens} tokens"
     )

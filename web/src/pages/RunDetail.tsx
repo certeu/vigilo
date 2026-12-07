@@ -7,6 +7,10 @@ import { TraceRail, type RailPhase } from "../components/TraceRail";
 import { StatusDot } from "../components/StatusDot";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { statusLabel } from "../lib/status";
+import { Tabs, TabPanel } from "../components/ui";
+import { NO_IMAGES, ReportView } from "../features/report/ReportView";
+import { ReportDownload } from "../features/report/ReportDownload";
+import type { ReportViewData } from "../features/report/model";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 
@@ -100,6 +104,8 @@ export function RunDetail() {
   const [showAgentOutput, setShowAgentOutput] = useState(false);
   const [selectedPhase, setSelectedPhase] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
+  const [view, setView] = useState<ReportViewData | null>(null);
+  const [reportTab, setReportTab] = useState<"summary" | "markdown">("summary");
   const [artifacts, setArtifacts] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -182,6 +188,10 @@ export function RunDetail() {
     fetch(`/api/runs/${id}/report`, { headers: { Authorization: `Bearer ${getToken()}` } })
       .then(async (r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d) => setReport(d.exists ? d.markdown : null))
+      .catch(() => {});
+    fetch(`/api/runs/${id}/report/view`, { headers: { Authorization: `Bearer ${getToken()}` } })
+      .then(async (r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((d: ReportViewData) => setView(d.exists ? d : null))
       .catch(() => {});
     fetch(`/api/runs/${id}/artifacts`, { headers: { Authorization: `Bearer ${getToken()}` } })
       .then(async (r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
@@ -309,6 +319,67 @@ export function RunDetail() {
         </div>
       )}
 
+      {(report !== null || view !== null) && (
+        <section className="mb-8">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">Report</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {downloadError && <span className="text-xs text-severity-critical">{downloadError}</span>}
+              {artifacts.includes("bundle") && (
+                <button className="btn-ghost py-1"
+                  onClick={() => downloadArtifact("bundle", `vigilo-deliverables-${id?.slice(0, 8)}.zip`)}>
+                  Download all (.zip)
+                </button>
+              )}
+              {artifacts.includes("patches") && (
+                <button className="btn-ghost py-1"
+                  onClick={() => downloadArtifact("patches", `vigilo-patches-${id?.slice(0, 8)}.zip`)}>
+                  Patches (.zip)
+                </button>
+              )}
+              {artifacts.includes("proof_scripts") && (
+                <button className="btn-ghost py-1"
+                  onClick={() => downloadArtifact("proof_scripts", `vigilo-proof-scripts-${id?.slice(0, 8)}.zip`)}>
+                  Proof scripts (.zip)
+                </button>
+              )}
+              {(report !== null || artifacts.includes("report_html")) && (
+                <ReportDownload
+                  html={artifacts.includes("report_html")}
+                  pkg={artifacts.includes("report_package")}
+                  markdown={report !== null}
+                  onDownload={(kind) => kind === "html"
+                    ? downloadArtifact("report_html", `vigilo-report-${id?.slice(0, 8)}.html`)
+                    : kind === "package"
+                      ? downloadArtifact("report_package", `vigilo-report-${id?.slice(0, 8)}.zip`)
+                      : downloadArtifact("report_md", `vigilo-report-${id?.slice(0, 8)}.md`)}
+                />
+              )}
+            </div>
+          </div>
+          {view !== null && report !== null && (
+            <div className="mb-5">
+              <Tabs label="Report format" idBase="run-report" value={reportTab} onChange={setReportTab}
+                items={[{ key: "summary", label: "Summary" }, { key: "markdown", label: "Full report (markdown)" }]} />
+            </div>
+          )}
+          {(() => {
+            const markdown = (
+              <div className="markdown max-h-[720px] overflow-auto break-words p-6">
+                <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={NO_IMAGES}>{report ?? ""}</ReactMarkdown>
+              </div>
+            );
+            const summary = <ReportView data={view!} runId={id ?? ""} />;
+            const showSummary = view !== null && (reportTab === "summary" || report === null);
+            // tab panels only when there are tabs (both formats); otherwise plain content
+            if (view === null || report === null) return showSummary ? summary : <div className="card">{markdown}</div>;
+            return showSummary
+              ? <TabPanel idBase="run-report" tabKey="summary">{summary}</TabPanel>
+              : <TabPanel idBase="run-report" tabKey="markdown" className="card">{markdown}</TabPanel>;
+          })()}
+        </section>
+      )}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-8">
         <aside className="card min-w-0 self-start p-4">
           <h2 className="mb-3 px-2 text-xs font-semibold uppercase tracking-wide text-slate">
@@ -362,41 +433,6 @@ export function RunDetail() {
         </section>
       </div>
 
-      {report !== null && (
-        <section className="card mt-8 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-line px-4 py-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-slate">Report</span>
-            <div className="flex items-center gap-2">
-              {downloadError && <span className="text-xs text-severity-critical">{downloadError}</span>}
-              {artifacts.includes("bundle") && (
-                <button
-                  className="btn-ghost py-1"
-                  onClick={() => downloadArtifact("bundle", `vigilo-deliverables-${id?.slice(0, 8)}.zip`)}
-                >
-                  Download all (.zip)
-                </button>
-              )}
-              {artifacts.includes("patches") && (
-                <button
-                  className="btn-ghost py-1"
-                  onClick={() => downloadArtifact("patches", `vigilo-patches-${id?.slice(0, 8)}.zip`)}
-                >
-                  Download patches (.zip)
-                </button>
-              )}
-              <button
-                className="btn-ghost py-1"
-                onClick={() => downloadArtifact("report_md", `vigilo-report-${id?.slice(0, 8)}.md`)}
-              >
-                Download
-              </button>
-            </div>
-          </div>
-          <div className="markdown max-h-[640px] overflow-auto break-words p-6">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{report}</ReactMarkdown>
-          </div>
-        </section>
-      )}
     </div>
   );
 }

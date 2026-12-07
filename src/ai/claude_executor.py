@@ -22,7 +22,9 @@ from src.ai.executor import (
     _reap,
     _parse_stream_line,
     _write_error_log,
+    echo,
 )
+from src.audit.redact import redact
 
 from src.ai.envguard import strip_secret_env  # noqa: E402
 
@@ -247,7 +249,7 @@ async def execute(
                     "Agent=%s idle for %.0fs with no stdout — killing subprocess",
                     agent_name, idle_timeout_s,
                 )
-                print(
+                echo(
                     f"{prefix} IDLE TIMEOUT: no output for {int(idle_timeout_s)}s, "
                     f"killing subprocess"
                 )
@@ -283,7 +285,7 @@ async def execute(
                     if block_type == "thinking":
                         thinking = block.get("thinking", "")
                         if thinking:
-                            print(f"{prefix} [thinking]")
+                            echo(f"{prefix} [thinking]")
                         if on_stream:
                             content_str = json.dumps(block, separators=(",", ":"))
                             await on_stream(agent_name, turn_count, content_str)
@@ -293,12 +295,12 @@ async def execute(
                             if flagged:
                                 api_error_text = (api_error_text + " " + text.strip()).strip()
                             for line in text.strip().split("\n"):
-                                print(f"{prefix} {line}")
+                                echo(f"{prefix} {line}")
                         if on_stream and text:
                             await on_stream(agent_name, turn_count, text)
                     elif block_type == "tool_use":
                         tool_name = block.get("name", "unknown")
-                        print(f"{prefix} -> {tool_name}")
+                        echo(f"{prefix} -> {tool_name}")
                         if on_stream:
                             content_str = json.dumps(block, separators=(",", ":"))
                             await on_stream(agent_name, turn_count, content_str)
@@ -323,7 +325,7 @@ async def execute(
                 input_tokens = usage.get("input_tokens", msg.get("input_tokens", 0)) or 0
                 output_tokens = usage.get("output_tokens", msg.get("output_tokens", 0)) or 0
                 resolved_model = msg.get("model") or model
-                print(
+                echo(
                     f"{prefix} done -- {turn_count} turns, "
                     f"${cost_usd:.4f}, {input_tokens + output_tokens} tokens"
                 )
@@ -332,7 +334,8 @@ async def execute(
                 last_error, err_status = flatten_error(
                     msg.get("error") or msg.get("message") or str(msg))
                 error_status = err_status or error_status
-                print(f"{prefix} ERROR: {last_error}")
+                last_error = redact(last_error)  # also logged below
+                echo(f"{prefix} ERROR: {last_error}")
                 logger.warning(
                     "Stream error from agent=%s: %s", agent_name, last_error
                 )
