@@ -48,7 +48,9 @@ from src.ai.executor import (
     _reap,
     _parse_stream_line,
     _write_error_log,
+    echo,
 )
+from src.audit.redact import redact
 
 from src.ai.envguard import strip_secret_env  # noqa: E402
 
@@ -261,8 +263,8 @@ async def execute(
                         "Agent=%s idle for %.0fs with no stdout — killing subprocess",
                         agent_name, idle_elapsed,
                     )
-                    print(f"{prefix} IDLE TIMEOUT: no output for {int(idle_elapsed)}s, "
-                          f"killing subprocess")
+                    echo(f"{prefix} IDLE TIMEOUT: no output for {int(idle_elapsed)}s, "
+                         f"killing subprocess")
                     _kill_group(proc)
                     last_error = (f"idle timeout: no stdout for {int(idle_elapsed)}s "
                                   f"(tool call or model stream likely hung)")
@@ -273,7 +275,7 @@ async def execute(
                     agent_name, idle_elapsed, idle_timeout_s,
                     " (proxy configured)" if proxy_status else "",
                 )
-                print(f"{prefix} ...waiting on model ({int(idle_elapsed)}s idle)")
+                echo(f"{prefix} ...waiting on model ({int(idle_elapsed)}s idle)")
                 continue
             if not raw_line:
                 break
@@ -308,13 +310,13 @@ async def execute(
                     if text.strip():
                         text_chunks.append(text)
                         for line in text.strip().split("\n"):
-                            print(f"{prefix} {line}")
+                            echo(f"{prefix} {line}")
                         if on_stream:
                             await on_stream(agent_name, turn_count, text)
                 elif item_type in _REASONING_ITEM_TYPES and msg_type == "item.completed":
                     text = item.get("text") or ""
                     if text.strip():
-                        print(f"{prefix} [thinking]")
+                        echo(f"{prefix} [thinking]")
                         if on_stream:
                             block = {"type": "thinking", "thinking": text}
                             await on_stream(
@@ -328,7 +330,7 @@ async def execute(
                     detail = (item.get("command") or item.get("query")
                               or item.get("path") or "")
                     arrow = "<-" if msg_type == "item.completed" else "->"
-                    print(f"{prefix} {arrow} {tool} {detail}".rstrip())
+                    echo(f"{prefix} {arrow} {tool} {detail}".rstrip())
                     if on_stream:
                         block = {"type": "tool_use", "name": tool, "input": detail}
                         await on_stream(
@@ -350,8 +352,10 @@ async def execute(
                     msg_error = err.get("message") or json.dumps(err, separators=(",", ":"))
                 else:
                     msg_error = str(err)
-                msg_error = msg_error or json.dumps(msg, separators=(",", ":"))
-                print(f"{prefix} ERROR: {msg_error}")
+                # Masked once here: the line below and the warnings further down go to
+                # the container log (claude/opencode do this right after flatten_error).
+                msg_error = redact(msg_error or json.dumps(msg, separators=(",", ":")))
+                echo(f"{prefix} ERROR: {msg_error}")
                 lowered = msg_error.lower()
                 # "Reconnecting… N/5" is a transient retry codex recovers from; don't
                 # latch it as the definitive error, else a recovered run reports a
@@ -409,8 +413,8 @@ async def execute(
             error_status=error_status,
         )
 
-    print(f"{prefix} done -- {turn_count} turns, ${cost_usd:.4f}, "
-          f"{input_tokens + output_tokens} tokens")
+    echo(f"{prefix} done -- {turn_count} turns, ${cost_usd:.4f}, "
+         f"{input_tokens + output_tokens} tokens")
 
     return ExecutorResult(
         success=True, duration_ms=duration_ms, cost_usd=cost_usd,

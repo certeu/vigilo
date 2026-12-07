@@ -41,15 +41,9 @@ SEC_HEADERS = {"content-security-policy", "x-content-type-options", "x-frame-opt
 
 
 @pytest.fixture
-async def run(client, user_token, live_target, session_maker):
-    r = await start_run(client, user_token, live_target["id"],
-                        key=f"net-{uuid.uuid4().hex[:12]}")
-    assert r.status_code == 201, r.text
-    await run_worker_once(session_maker)
-    body = (await client.get(f"/greybox/runs/{r.json()['id']}",
-                             headers=h(user_token))).json()
-    assert body["status"] == "succeeded", body.get("error_summary")
-    return body
+def run(standard_run):
+    """The standard run (recorded once per session, see conftest)."""
+    return standard_run["run"]
 
 
 async def _graph(client, token, rid):
@@ -583,8 +577,10 @@ def test_migration_0015_upgrades_and_downgrades(tmp_path):
             "SELECT scope, finding_ids, finding_id FROM greybox_defenses")).one()
         assert row.scope == "finding" and json.loads(row.finding_ids) == [
             str(uuid.UUID(fid))]
+        # at the newest migration, whichever that is (not a name frozen in the test)
+        from alembic.script import ScriptDirectory
         assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == \
-            "0024_greybox_exchange_identity"
+            ScriptDirectory.from_config(cfg).get_current_head()
     # the account_ids columns (login accounts per target/run) came with 0019
     for table in ("greybox_targets", "greybox_runs"):
         cols = {c["name"]: c for c in sa.inspect(eng).get_columns(table)}

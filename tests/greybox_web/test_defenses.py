@@ -20,19 +20,13 @@ from src.greybox_web import defenses as gb_defenses
 from src.greybox_web import redaction
 from src.greybox_web.models import GreyboxDefense, GreyboxEvent, GreyboxFinding
 from tests.greybox_web import defense_harness as H
-from tests.greybox_web.conftest import h, other_user_token, run_worker_once, start_run
+from tests.greybox_web.conftest import h, other_user_token
 
 
 @pytest.fixture
-async def done_run(client, user_token, live_target, session_maker):
-    r = await start_run(client, user_token, live_target["id"],
-                        key=f"def-{uuid.uuid4().hex[:12]}")
-    assert r.status_code == 201, r.text
-    await run_worker_once(session_maker)
-    run = (await client.get(f"/greybox/runs/{r.json()['id']}",
-                            headers=h(user_token))).json()
-    assert run["status"] == "succeeded"
-    return run
+def done_run(standard_run):
+    """The standard run (recorded once per session, see conftest)."""
+    return standard_run["run"]
 
 
 async def _defenses(client, token, run_id, **params):
@@ -134,7 +128,7 @@ async def test_defenses_per_check(client, user_token, done_run):
     titles = " | ".join(d["title"] + d["content"]
                         for d in await _defenses(client, user_token, done_run["id"]))
     for needle in ("autoindex off;", "server_tokens off;", "Content-Security-Policy",
-                   "CORS", "proxy_cookie_flags session httponly;"):
+                   "CORS", "proxy_cookie_flags session httponly samesite=lax;"):
         assert needle in titles, needle
 
 

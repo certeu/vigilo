@@ -63,6 +63,16 @@ MAX_CANDIDATES = 150                 # per bundle; more is not useful in a promp
 _NOT_A_ROUTE = re.compile(
     r"(?i)\.(?:js|mjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|mp4|webm)"
     r"\b|^/[*#.\[]|^//|^/\d+$|^/\.well-known/")
+# Characters a route never has in its path part. Minified bundles are full of string
+# literals that merely *start* with a slash ("/&", "/$", "/g,"): they are regex
+# fragments and string-building scraps, not routes.
+_ROUTE_PATH_CHARS = re.compile(r"^[A-Za-z0-9_\-./~:@%+={}]*$")
+# Framework plumbing that shows up as path literals: Next.js segment-tree keys
+# ("/_tree", "/_head", "/_not-found", ...) and the bare "/_next" prefix. They are not
+# pages anyone can visit (``/_next/data`` is real and stays).
+_FRAMEWORK_INTERNAL = re.compile(
+    r"(?i)^/_(?:head|index|tree|not-found|app|document|error|layout|page|rsc)(?:/|$)"
+    r"|^/_next(?:/(?!data/)|$)")
 _ASSET_SEGMENT = re.compile(r"(?i)(?:^|/)(?:static|assets|chunks|media|dist|build|"
                             r"fonts|images|img|icons?)/")
 API_HINTS = ("/api", "/graphql", "/gql", "/rest", "/v1", "/v2", "/v3", "/trpc", "/rpc",
@@ -159,11 +169,17 @@ def is_route_shaped(path: str) -> bool:
         return False
     if _NOT_A_ROUTE.search(path):
         return False
-    if _ASSET_SEGMENT.search(path.split("?")[0]):
+    bare = path.split("?")[0]
+    if _ASSET_SEGMENT.search(bare):
         return False
     if path in ("/", "/index.html"):
         return True
     if path.strip("/") in ("", "{id}"):
+        return False
+    if not _ROUTE_PATH_CHARS.match(bare) or _FRAMEWORK_INTERNAL.search(bare):
+        return False
+    # "/a/b", "/a/i", "/g": single-letter segments are minifier output, not routes
+    if all(len(seg) <= 1 for seg in bare.strip("/").split("/")):
         return False
     return True
 
