@@ -231,7 +231,9 @@ function renderRepo(R){
   tiles(sum, [
     {k:'Issues in the code', v:code.length, n:`${code.filter(demonstrated).length} demonstrated with a proof`},
     {k:'Critical or high in the code', v:severe.length, n:'issues in the application\'s own code rated critical or high'},
-    {k:'Dependency issues', v:dep.length, n:`${depSevere.length} critical or high`},
+    R.dependencies_checked===false
+      ? {k:'Dependency issues', v:'—', n:'third-party libraries were not checked in this run'}
+      : {k:'Dependency issues', v:dep.length, n:`${depSevere.length} critical or high`},
     {k:'Proposed patches', v:R.fix_branches, n:`covering ${R.fix_findings} finding${R.fix_findings===1?'':'s'}`},
   ]);
   const cond=count(code,'confidence','conditional');
@@ -240,7 +242,8 @@ function renderRepo(R){
       ? `Bottom line: start with the ${severe.length} critical or high issue${severe.length===1?'':'s'} in the code listed under Key observations. `
       : 'Bottom line: no issue in the code is rated critical or high. ')
     + `${cond} of the ${code.length} issues in the code only apply under a specific configuration or deployment. `
-    + (depSevere.length ? `${depSevere.length} librar${depSevere.length===1?'y needs':'ies need'} an upgrade soon.` : 'No library needs an urgent upgrade.')));
+    + (R.dependencies_checked===false ? 'Third-party libraries were not checked in this run.'
+      : depSevere.length ? `${depSevere.length} librar${depSevere.length===1?'y needs':'ies need'} an upgrade soon.` : 'No library needs an urgent upgrade.')));
   (R.risks_html||[]).forEach(h=>prose.appendChild(htmlBlock(h)));
   sum.appendChild(prose);
 
@@ -277,7 +280,7 @@ function renderRepo(R){
   // 4. audit objective and scope (the method is stated once, in the assessment details)
   const objv=section(content,'objective','Audit objective and scope');
   const op=el('div',{class:'prose'});
-  op.append(el('p',{},`The objective of this assessment was to identify security weaknesses in the source code of ${R.name}${M.commit?' at the commit above':''} that an attacker could exploit, to rate each one by how serious and how certain it is, to demonstrate it where possible, and to propose a fix. The whole repository was in scope, including configuration, deployment files and third-party dependencies.`));
+  op.append(el('p',{},`The objective of this assessment was to identify security weaknesses in the source code of ${R.name}${M.commit?' at the commit above':''} that an attacker could exploit, to rate each one by how serious and how certain it is, to demonstrate it where possible, and to propose a fix. The whole repository was in scope, including configuration, deployment files${R.dependencies_checked===false?'. Third-party dependencies were not checked in this run.':' and third-party dependencies.'}`));
   if ((R.scope_html||[]).length){ op.append(el('h3',{class:'sub3'},'What was examined')); R.scope_html.forEach(h=>op.appendChild(htmlBlock(h))); }
   objv.appendChild(op);
   if (C.description || (C.focus||[]).length || (C.avoid||[]).length){
@@ -305,7 +308,9 @@ function renderRepo(R){
   codeTable(cs, code, false);
 
   // 7. dependencies
-  const ds=section(content,'deps','Dependency (supply-chain) issues', DEPINTRO); depTable(ds, dep, false);
+  const ds=section(content,'deps','Dependency (supply-chain) issues', DEPINTRO);
+  if (R.dependencies_checked===false) ds.append(el('p',{class:'note'},'Third-party libraries were not checked in this run (no supply-chain analysis).'));
+  else depTable(ds, dep, false);
 
   // 8. hardening recommendations (Vigilo keeps them out of its findings table and counts)
   if (hard.length){

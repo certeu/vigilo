@@ -758,3 +758,28 @@ def test_very_long_writeups_are_cut_with_a_note(tmp_path):
     lead = next(f for f in build_report_view(str(tmp_path), SID)["findings"] if f["id"] == "VG-002")
     exploit = lead["writeup"]["exploit"]
     assert len(exploit) < report_view.WRITEUP_PART_MAX_CHARS + 200 and "complete text is in the full report" in exploit
+
+
+def test_a_run_without_supply_chain_analysis_says_its_libraries_were_not_checked(tmp_path):
+    """No sca_findings.json and no dependency findings: "0 dependency issues" would
+    read as a clean result, so the view says the libraries were not checked."""
+    from src.webapi import report_html
+    d = _deliverables(tmp_path)
+    with open(os.path.join(d, "findings_index.json")) as fh:
+        index = json.load(fh)
+    del index["by_type"]["supply_chain"]
+    with open(os.path.join(d, "findings_index.json"), "w") as fh:
+        json.dump(index, fh)
+    view = build_report_view(str(tmp_path), SID)
+    assert view["dependencies_checked"] is False
+    assert report_html.page_data(view, name="x")["dependencies_checked"] is False
+
+    # supply-chain analysis ran and found nothing: checked, zero issues
+    with open(os.path.join(d, "sca_findings.json"), "w") as fh:
+        json.dump({"manifests_scanned": 1, "packages_scanned": 3, "vulnerabilities": []}, fh)
+    assert build_report_view(str(tmp_path), SID)["dependencies_checked"] is True
+
+
+def test_dependency_findings_count_as_checked(tmp_path):
+    _deliverables(tmp_path)   # supply-chain findings in the index, no sca_findings.json
+    assert build_report_view(str(tmp_path), SID)["dependencies_checked"] is True

@@ -114,7 +114,9 @@ export function ReportView({ data, runId }: { data: ReportViewData; runId: strin
           <div className="mb-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
             <Tile label="Issues in the code" value={code.length} note={`${code.filter(isDemonstrated).length} demonstrated with a proof`} />
             <Tile label="Critical or high in the code" value={severe.length} note="issues in the application's own code rated critical or high" />
-            <Tile label="Dependency issues" value={deps.length} note={`${depSevere.length} critical or high`} />
+            {data.dependencies_checked === false
+              ? <Tile label="Dependency issues" value="—" note="third-party libraries were not checked in this run" />
+              : <Tile label="Dependency issues" value={deps.length} note={`${depSevere.length} critical or high`} />}
             <Tile label="Proposed patches" value={fixes.patches} note={`covering ${plural(fixes.findings_covered, "finding")}`} />
           </div>
           <div className="max-w-4xl space-y-3 text-sm">
@@ -123,7 +125,9 @@ export function ReportView({ data, runId }: { data: ReportViewData; runId: strin
                 ? `Bottom line: start with the ${plural(severe.length, "critical or high issue")} in the code listed under Key observations. `
                 : "Bottom line: no issue in the code is rated critical or high. "}
               {`${cond} of the ${code.length} issues in the code only apply under a specific configuration or deployment. `}
-              {depSevere.length ? `${depSevere.length} ${depSevere.length === 1 ? "library needs" : "libraries need"} an upgrade soon.` : "No library needs an urgent upgrade."}
+              {data.dependencies_checked === false
+                ? "Third-party libraries were not checked in this run."
+                : depSevere.length ? `${depSevere.length} ${depSevere.length === 1 ? "library needs" : "libraries need"} an upgrade soon.` : "No library needs an urgent upgrade."}
             </p>
             {(data.summary?.risks ?? []).map((p, i) => <Md key={i} text={p} />)}
           </div>
@@ -173,7 +177,9 @@ export function ReportView({ data, runId }: { data: ReportViewData; runId: strin
               The objective of this assessment was to identify security weaknesses in the source code of {meta?.name || "this repository"}
               {meta?.commit ? " at the commit above" : ""} that an attacker could exploit, to rate each one by how serious and how certain it is,
               to demonstrate it where possible, and to propose a fix. The whole repository was in scope, including configuration, deployment files
-              and third-party dependencies.
+              {data.dependencies_checked === false
+                ? ". Third-party dependencies were not checked in this run."
+                : " and third-party dependencies."}
             </p>
             {(data.summary?.scope ?? []).length > 0 && (
               <><h3 className="font-semibold">What was examined</h3>{(data.summary?.scope ?? []).map((p, i) => <Md key={i} text={p} />)}</>
@@ -207,7 +213,9 @@ export function ReportView({ data, runId }: { data: ReportViewData; runId: strin
         </Section>
 
         <Section id="report-deps" title="Dependency (supply-chain) issues" lead={DEPENDENCY_INTRO}>
-          <FindingsTable findings={deps} kind="dependency" {...tableProps} />
+          {data.dependencies_checked === false
+            ? <p className="text-sm text-slate">Third-party libraries were not checked in this run (no supply-chain analysis).</p>
+            : <FindingsTable findings={deps} kind="dependency" {...tableProps} />}
         </Section>
 
         {hardening.length > 0 && (
@@ -249,7 +257,7 @@ function Md({ text }: { text: string }) {
   return <div className="markdown-inline [overflow-wrap:anywhere]"><ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={NO_IMAGES}>{text}</ReactMarkdown></div>;
 }
 
-function Tile({ label, value, note }: { label: string; value: number; note?: string }) {
+function Tile({ label, value, note }: { label: string; value: number | string; note?: string }) {
   return (
     <div className="card p-4">
       <div className="text-xs font-medium uppercase tracking-wide text-slate">{label}</div>
