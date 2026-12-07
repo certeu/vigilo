@@ -192,6 +192,13 @@ def _seen_work(k: dict) -> tuple[set[tuple[str, str]], set[str], set[str]]:
     return seen, crawled, busy_tools
 
 
+def _use_variant(tool_id: str, url: str) -> str:
+    """One variant per (instrument, url), whichever rule proposes the use: admission
+    then refuses a repeat as a duplicate even when the pending use is not in view
+    (the work lists are trimmed under the knowledge budget)."""
+    return f"use-{_h(tool_id + ' ' + url)}"
+
+
 def heuristic_responder(system: str, user: str) -> str:
     k = extract_knowledge(user)
     base = (k.get("run") or {}).get("base_url") or ""
@@ -213,12 +220,23 @@ def heuristic_responder(system: str, user: str) -> str:
     actions: list[dict] = []
     todos: list[dict] = []
 
+    # Keep one slot for advancing the crawl. The knowledge is trimmed to a byte budget
+    # (work history down to its last entries), so probes already run can be proposed
+    # again, refused as duplicates, and fill the reply every cycle: without a reserved
+    # slot the frontier is never crawled again and the run stalls with pages unseen.
+    crawl_due = bool(
+        "discovery.crawl" in tools and "discovery.crawl" not in busy_tools
+        and int(coverage.get("max_pages") or 0) > int(coverage.get("pages_fetched") or 0)
+        and any(u for u in (k.get("frontier") or []) if u and str(u) not in crawled))
+
     def act(tool: str, params: dict, reason: str, priority: int, variant: str,
             hyp: str | None = None) -> bool:
         """Add one action and mark it asked-of. Returns False (and adds nothing)
         when the reply is already full: the next cycle proposes it instead, so a
         truncated reply never silently drops work."""
-        if len(actions) >= MAX_ACTIONS:
+        reserve = crawl_due and tool != "discovery.crawl" and not any(
+            a["tool"] == "discovery.crawl" for a in actions)
+        if len(actions) >= MAX_ACTIONS - (1 if reserve else 0):
             return False
         actions.append({"tool": tool, "params": params, "reason": reason,
                         "priority": priority, "variant": variant,
@@ -317,7 +335,17 @@ def heuristic_responder(system: str, user: str) -> str:
 
     # 2c) Object-level access: with an identity of one's own, ask for objects that
     #     belong to somebody else — or with no login at all — and watch the answer.
-    if allow_auth and live_sessions and "authz.object" in tools:
+    #     The test compares identities, so it waits until every account is logged in
+    #     or its login visibly ended: run with half of them, it would settle each
+    #     object on an incomplete matrix. (The session list is never trimmed; the
+    #     pending list is, so "no login in view" alone does not mean none is due.)
+    lf_key = str(logins[0].get("url") or base) if logins else None
+    logins_settling = "auth.login" in busy_tools or any(
+        a["tool"] == "auth.login" for a in actions) or (lf_key is not None and any(
+            str(a.get("label")) not in live_sessions
+            and ("auth.login", f"{lf_key}|acct:{a.get('label')}") not in seen
+            for a in accounts))
+    if allow_auth and live_sessions and not logins_settling and "authz.object" in tools:
         from src.greybox_web.tools.authz import looks_like_object
         for e in eps:
             url = str(e.get("url") or "")
@@ -451,6 +479,9 @@ def heuristic_responder(system: str, user: str) -> str:
     #     instrument is missing, so COMPOSE one (tool.define, declarative) and use
     #     it at once. A spec id that already exists is never redefined; a defined
     #     instrument with no completed use is a coverage gap (rule 6b).
+    # The run's defined tools are authoritative for "already defined": the work
+    # history is trimmed under the knowledge budget, the list of defined tools is not.
+    defined_ids = {str((d or {}).get("id")) for d in k.get("dynamic_tools") or []}
     if "tool.define" in tools:
         hinted = [e for e in eps
                   if e.get("header_reflect_hint") and str(e.get("url") or "")]
@@ -459,7 +490,8 @@ def heuristic_responder(system: str, user: str) -> str:
             hint_url = str(e.get("url"))
             hint_name = str(e.get("header_reflect_hint"))
             define_key = "define:dyn.header-reflection"
-            if ("tool.define", define_key) not in seen:
+            if ("tool.define", define_key) not in seen \
+                    and "dyn.header-reflection" not in defined_ids:
                 spec = {
                     "id": "dyn.header-reflection",
                     "kind": "check",
@@ -517,7 +549,7 @@ def heuristic_responder(system: str, user: str) -> str:
                                                   "header": hint_name},
                         f"the header-echo instrument on {hint_url}: send the canary "
                         f"in {hint_name} and read the reflection back", 27,
-                        f"dynrefl-{_h(hint_url)}", "h6")
+                        _use_variant("dyn.header-reflection", hint_url), "h6")
                 todos.append({"step": "Test the echoed request header with a "
                                       "dynamic instrument", "status": "in_progress"})
 
@@ -535,7 +567,8 @@ def heuristic_responder(system: str, user: str) -> str:
             env_url = str(e.get("url"))
             # one composition per run is enough: the analyser is generic over the
             # responses it is handed, and admission refuses a duplicate id anyway
-            composed_already = any(t == "tool.compose" for t, _ in seen)
+            composed_already = (any(t == "tool.compose" for t, _ in seen)
+                                or "tool.envelope-meta" in defined_ids)
             compose_key = "define:tool.envelope-meta"
             if not composed_already and ("tool.compose", compose_key) not in seen:
                 hypotheses.append({
@@ -692,7 +725,7 @@ def heuristic_responder(system: str, user: str) -> str:
         if (tid, url) not in seen:
             act(tid, params,
                 f"fill the coverage gap: the defined instrument {tid} has no "
-                "completed use yet", 55, f"use-{_h(tid)}")
+                "completed use yet", 55, _use_variant(tid, url))
 
     # 7) Adequacy: only when nothing can be proposed, nothing is in flight, no
     #    gap remains and no crawlable page is left.

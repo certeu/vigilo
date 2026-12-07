@@ -93,6 +93,8 @@ export function eventExchangeId(e: { data?: Record<string, unknown>; refs?: { ex
 
 export interface StaticGroupItem {
   type: "group";
+  /** Static assets of one host and prefix, or the framework (Next.js RSC) requests of one host. */
+  kind: "static" | "rsc";
   /** host:port + prefix: third-party origins get their own group. */
   key: string;
   host: string;
@@ -117,9 +119,27 @@ export function isFoldedStaticExchange(x: ExchangeSummary): boolean {
   return isStaticLike(classifyPath(x.path ?? "/", x.content_type));
 }
 
+/** A Next.js React Server Components fetch: `_rsc=` cache-buster in the URL or a text/x-component answer. */
+export function isRscExchange(x: Pick<ExchangeSummary, "path" | "content_type"> & { url?: string | null }): boolean {
+  if (/[?&]_rsc=/.test(x.path ?? "") || /[?&]_rsc=/.test(x.url ?? "")) return true;
+  return /^text\/x-component\b/i.test(x.content_type ?? "");
+}
+
+/** An RSC fetch that answered normally (same rule as statics: errors, blocks and findings stay visible). */
+export function isFoldedRscExchange(x: ExchangeSummary): boolean {
+  if (x.blocked || x.error || x.finding_ids.length > 0) return false;
+  const code = x.status_code;
+  if (code == null || code >= 400) return false;
+  return isRscExchange(x);
+}
+
+export const rscGroupKey = (x: Pick<ExchangeSummary, "scheme" | "host" | "port">): string => `${hostPort(x)}|rsc`;
+
 export interface FoldOptions {
-  /** Flat list, nothing folded. */
+  /** Flat list, no static asset folded. */
   showStatic: boolean;
+  /** Flat list of framework (RSC) requests (default false: one group per host). */
+  showRsc?: boolean;
   /** Group keys the user opened. */
   expanded: ReadonlySet<string>;
   /** An exchange that must stay visible (the open detail): its group is expanded. */
@@ -129,24 +149,34 @@ export interface FoldOptions {
 export const staticGroupKey = (x: Pick<ExchangeSummary, "scheme" | "host" | "port" | "path">): string =>
   `${hostPort({ scheme: x.scheme, host: x.host, port: x.port })}|${staticPrefix(x.path ?? "/")}`;
 
-/** Rows to list: static assets of one host and prefix collapse into a single group row placed
- * at the first member's position (members follow it when the group is expanded). */
+/** Fold group of a row: static asset (per host and prefix), framework RSC fetch (per host), or none. */
+function foldGroup(x: ExchangeSummary, o: FoldOptions): { key: string; kind: StaticGroupItem["kind"] } | null {
+  if (!o.showRsc && isFoldedRscExchange(x)) return { key: rscGroupKey(x), kind: "rsc" };
+  if (!o.showStatic && isFoldedStaticExchange(x)) return { key: staticGroupKey(x), kind: "static" };
+  return null;
+}
+
+const rscLabel = (host: string, n: number): string => `${host} — ${n} framework (RSC) request${n === 1 ? "" : "s"}`;
+
+/** Rows to list: static assets of one host and prefix (and the RSC fetches of one host) collapse
+ * into a single group row placed at the first member's position (members follow it when the
+ * group is expanded). */
 export function foldStatic(rows: readonly ExchangeSummary[], o: FoldOptions): TrafficItem[] {
-  if (o.showStatic) return rows.map((x) => ({ type: "exchange", x, nested: false }));
+  if (o.showStatic && o.showRsc) return rows.map((x) => ({ type: "exchange", x, nested: false }));
   const members = new Map<string, ExchangeSummary[]>();
   for (const x of rows) {
-    if (!isFoldedStaticExchange(x)) continue;
-    const k = staticGroupKey(x);
-    (members.get(k) ?? members.set(k, []).get(k)!).push(x);
+    const g = foldGroup(x, o);
+    if (g) (members.get(g.key) ?? members.set(g.key, []).get(g.key)!).push(x);
   }
   const out: TrafficItem[] = [];
   const placed = new Set<string>();
   for (const x of rows) {
-    if (!isFoldedStaticExchange(x)) {
+    const g = foldGroup(x, o);
+    if (!g) {
       out.push({ type: "exchange", x, nested: false });
       continue;
     }
-    const key = staticGroupKey(x);
+    const { key, kind } = g;
     if (placed.has(key)) continue;
     placed.add(key);
     const list = members.get(key)!;
@@ -154,19 +184,25 @@ export function foldStatic(rows: readonly ExchangeSummary[], o: FoldOptions): Tr
     let bytes: number | null = null;
     for (const m of list) if (m.response_size != null) bytes = (bytes ?? 0) + m.response_size;
     const host = hostPort(x);
-    const prefix = staticPrefix(x.path ?? "/");
-    out.push({ type: "group", key, host, prefix, count: list.length, bytes, expanded, label: groupLabel(prefix, list.length, bytes, host) });
+    const prefix = kind === "rsc" ? "" : staticPrefix(x.path ?? "/");
+    const label = kind === "rsc" ? rscLabel(host, list.length) : groupLabel(prefix, list.length, bytes, host);
+    out.push({ type: "group", kind, key, host, prefix, count: list.length, bytes, expanded, label });
     if (expanded) for (const m of list) out.push({ type: "exchange", x: m, nested: true });
   }
   return out;
 }
 
-/** Static files still hidden in collapsed groups, or null when nothing is folded. */
-export function foldSummary(items: readonly TrafficItem[]): { files: number; groups: number } | null {
+/** Requests still hidden in collapsed groups (static files, framework RSC fetches), or null when nothing is folded. */
+export function foldSummary(items: readonly TrafficItem[]): { files: number; groups: number; rsc: number } | null {
   let files = 0;
   let groups = 0;
-  for (const i of items) if (i.type === "group" && !i.expanded) { files += i.count; groups++; }
-  return groups ? { files, groups } : null;
+  let rsc = 0;
+  for (const i of items) {
+    if (i.type !== "group" || i.expanded) continue;
+    if (i.kind === "rsc") rsc += i.count;
+    else { files += i.count; groups++; }
+  }
+  return files || rsc ? { files, groups, rsc } : null;
 }
 
 // ---- presentation helpers ----

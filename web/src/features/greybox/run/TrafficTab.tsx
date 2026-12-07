@@ -32,6 +32,8 @@ export function TrafficTab({ runId, viaProxy = false }: { runId: string; viaProx
   // Static assets (chunks, css, fonts, images) fold into one group per host and prefix.
   // An explicit path prefix filter means the analyst asked for them: nothing is folded then.
   const [showStatic, setShowStatic] = useState(false);
+  // Next.js RSC fetches (`?_rsc=`) that answered normally fold the same way, one group per host.
+  const [showRsc, setShowRsc] = useState(false);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
   const toggleGroup = useCallback((key: string) => setOpenGroups((s) => {
     const n = new Set(s);
@@ -39,8 +41,11 @@ export function TrafficTab({ runId, viaProxy = false }: { runId: string; viaProx
     return n;
   }), []);
   const items = useMemo(
-    () => foldStatic(visible, { showStatic: showStatic || !!filters.pathPrefix.trim(), expanded: openGroups, reveal: selectedId(params) }),
-    [visible, showStatic, filters.pathPrefix, openGroups, params],
+    () => {
+      const explicit = !!filters.pathPrefix.trim();
+      return foldStatic(visible, { showStatic: showStatic || explicit, showRsc: showRsc || explicit, expanded: openGroups, reveal: selectedId(params) });
+    },
+    [visible, showStatic, showRsc, filters.pathPrefix, openGroups, params],
   );
   const folded = useMemo(() => foldSummary(items), [items]);
 
@@ -100,6 +105,7 @@ export function TrafficTab({ runId, viaProxy = false }: { runId: string; viaProx
         </label>
         <label className="flex items-center gap-1.5 pb-1.5"><input type="checkbox" checked={filters.blockedOnly} onChange={(e) => set("blockedOnly", e.target.checked)} /> Blocked only</label>
         <label className="flex items-center gap-1.5 pb-1.5" title="Scripts, stylesheets, fonts and images that answered normally are folded into one group per host and prefix"><input type="checkbox" checked={showStatic} onChange={(e) => setShowStatic(e.target.checked)} /> Show static assets</label>
+        <label className="flex items-center gap-1.5 pb-1.5" title="Next.js server component fetches (?_rsc=) that answered normally are folded into one group per host"><input type="checkbox" checked={showRsc} onChange={(e) => setShowRsc(e.target.checked)} /> Show framework (RSC) requests</label>
         <label className="flex items-center gap-1.5 pb-1.5"><input type="checkbox" checked={filters.hasFindings} onChange={(e) => set("hasFindings", e.target.checked)} /> Has findings</label>
         {active && (
           <button type="button" className="btn-ghost py-1" onClick={() => { setFilters(DEFAULT_TRAFFIC_FILTERS); clearScope(); }}>Clear filters</button>
@@ -126,7 +132,7 @@ export function TrafficTab({ runId, viaProxy = false }: { runId: string; viaProx
               <TrafficList rows={items} selectedId={selected} hasMore={t.hasMore} loadingMore={t.loadingMore} onSelect={select} onLoadMore={t.loadMore} onToggleGroup={toggleGroup} />
             )}
             <p className="mt-1.5 text-xs text-slate" role="status">
-              {(visible.length - (folded?.files ?? 0)).toLocaleString()} shown{folded ? `, ${folded.files.toLocaleString()} static file${folded.files === 1 ? "" : "s"} in ${folded.groups} group${folded.groups === 1 ? "" : "s"} folded` : ""}{t.hasMore ? " (more load as you scroll)" : ""}
+              {(visible.length - (folded?.files ?? 0) - (folded?.rsc ?? 0)).toLocaleString()} shown{folded?.files ? `, ${folded.files.toLocaleString()} static file${folded.files === 1 ? "" : "s"} in ${folded.groups} group${folded.groups === 1 ? "" : "s"} folded` : ""}{folded?.rsc ? `, ${folded.rsc.toLocaleString()} framework (RSC) request${folded.rsc === 1 ? "" : "s"} folded` : ""}{t.hasMore ? " (more load as you scroll)" : ""}
               {t.error && <span className="ml-2 text-severity-critical">{t.error}</span>}
             </p>
           </div>
