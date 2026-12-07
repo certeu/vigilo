@@ -4,7 +4,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from typing import Literal
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi_users import schemas
 from pydantic import BaseModel, field_validator, model_validator
 
@@ -283,6 +285,43 @@ def validate_pipeline_overrides(v: dict | None) -> dict:
     return out
 
 
+def _job_name(v: str | None) -> str | None:
+    if v is None:
+        return v
+    v = v.strip()
+    if not v:
+        raise ValueError("name must not be empty")
+    if len(v) > 200:
+        raise ValueError("name must be at most 200 characters")
+    return v
+
+
+def _job_target_url(v: str | None) -> str | None:
+    """Empty means source-only. Otherwise an absolute http(s) URL with a host: the
+    worker sends requests (and the job's session cookie) to it."""
+    v = (v or "").strip()
+    if not v:
+        return None
+    if len(v) > 500:
+        raise ValueError("target_url must be at most 500 characters")
+    # Spaces, control characters and backslashes make parsers disagree about the
+    # host (urlsplit drops tabs and newlines; browsers read "\\" as "/").
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c == "\\" for c in v):
+        raise ValueError("target_url must not contain spaces, control characters or backslashes")
+    try:
+        parts = urlsplit(v)
+        port = parts.port
+        httpx.URL(v)  # what the worker requests it with
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("target_url must be a valid http(s) URL") from None
+    if parts.username is not None or parts.password is not None:
+        # The target URL is shown on the run page and in run logs.
+        raise ValueError("target_url must not contain a user name or password")
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or port == 0:
+        raise ValueError("target_url must be an http(s) URL with a host, e.g. https://app.example")
+    return v
+
+
 class JobCreate(BaseModel):
     repository_id: uuid.UUID
     name: str
@@ -308,12 +347,44 @@ class JobCreate(BaseModel):
             raise ValueError(f"stage_preset must be one of {VALID_PRESETS}")
         return v
 
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, v):
+        return _job_name(v)
+
+    @field_validator("target_url")
+    @classmethod
+    def _valid_target(cls, v):
+        return _job_target_url(v)
+
 
 class JobUpdate(BaseModel):
+    name: str | None = None
+    stage_preset: str | None = None
+    # Send "" or null to make the job source-only (this also clears the cookie
+    # credential). A new origin clears the cookie unless the same request selects one.
+    target_url: str | None = None
     # Send null to clear the cookie credential (omit to leave it unchanged).
     target_credential_id: uuid.UUID | None = None
     notify_email: bool | None = None
     pipeline_overrides: dict | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, v):
+        return _job_name(v)
+
+    @field_validator("stage_preset")
+    @classmethod
+    def _valid_preset(cls, v):
+        if v is not None and v not in VALID_PRESETS:
+            raise ValueError(f"stage_preset must be one of {VALID_PRESETS}")
+        return v
+
+    @field_validator("target_url")
+    @classmethod
+    def _valid_target(cls, v):
+        return _job_target_url(v)
 
     @field_validator("pipeline_overrides")
     @classmethod
