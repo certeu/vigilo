@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -50,6 +51,26 @@ async def _check_target_credential(
             status_code=422,
             detail="A cookie credential needs a target URL: cookies only apply to a live app",
         )
+
+
+def _origin(url: str | None) -> tuple[str, str, int] | None:
+    """Scheme, host and port of a target URL (default port filled in); None for a
+    source-only job. A URL without a host (only stored before targets were
+    validated) gets a value of its own, so it never matches another URL."""
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url.strip())
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").rstrip(".")
+        port = parts.port
+        if port is None:
+            port = {"http": 80, "https": 443}.get(scheme, 0)
+    except ValueError:
+        host = ""
+    if not host:
+        return ("", url, 0)
+    return scheme, host, port
 
 
 @router.post("/jobs", response_model=JobRead, status_code=status.HTTP_201_CREATED)
@@ -107,8 +128,9 @@ async def update_job(
     user: User = Depends(current_active_user),
     session: AsyncSession = Depends(get_async_session),
 ) -> JobRead:
-    """Update a job's settings (cookie credential, report-email opt-in, pipeline
-    overrides). Owner/admin only."""
+    """Update a job's settings (name, stages, target URL, cookie credential,
+    report-email opt-in, pipeline overrides). The repository stays fixed: earlier
+    runs and reports belong to it. Owner/admin only."""
     job = await session.get(Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -116,6 +138,35 @@ async def update_job(
     if job.created_by != user.id and user.role != ROLE_ADMIN:
         raise HTTPException(status_code=403, detail="Not your job")
     data = payload.model_dump(exclude_unset=True)
+    if (data.get("target_credential_id") is not None and user.id != job.created_by
+            and data["target_credential_id"] != job.target_credential_id):
+        # Only the owner picks the session cookie: whoever else edits the job can
+        # keep or drop the current one, never attach one (it would follow whatever
+        # target they set, in this request or the next).
+        raise HTTPException(
+            status_code=422,
+            detail="Only the job's owner can select its session cookie",
+        )
+    if data.get("name") is not None:
+        job.name = data["name"]
+    if data.get("stage_preset") is not None:
+        job.stage_preset = data["stage_preset"]
+    if "target_url" in data:
+        new_origin = _origin(data["target_url"])
+        if new_origin != _origin(job.target_url):
+            # The cookie was chosen for the old target: it never follows the job to
+            # another origin. Only the owner may pick one for the new target, so an
+            # admin's edit cannot send the owner's session somewhere the owner did
+            # not choose.
+            if data.get("target_credential_id") is not None and user.id != job.created_by:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Only the job's owner can select a session cookie for a new "
+                           "target host",
+                )
+            if "target_credential_id" not in data:
+                job.target_credential_id = None
+        job.target_url = data["target_url"]
     if "target_credential_id" in data:
         # The job owner's credentials only, even when an admin edits the job.
         await _check_target_credential(
