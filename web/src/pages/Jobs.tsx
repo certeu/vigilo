@@ -1,16 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { PencilSquareIcon, TrashIcon } from "@heroicons/react/24/outline";
-import { api, type Credential, type Job, type Repository } from "../api/client";
+import { api, type Credential, type Job, type Repository, type Stages } from "../api/client";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Drawer } from "../components/ui";
 import { useAuth } from "../auth/AuthContext";
+import { PRESETS, StagePicker, stagesLabel } from "./jobStages";
 
-const PRESETS = [
-  { value: "vuln", label: "Findings" },
-  { value: "vuln_patch", label: "Findings + patches" },
-  { value: "full", label: "Full (adds supply-chain and integrity analysis)" },
-];
 
 // Optional per-job tuning, sent as pipeline_overrides (empty = server default).
 // Bounds mirror PipelineConfig.BOUNDS (src/types/config.py); the API rejects values outside them.
@@ -43,7 +39,7 @@ export function Jobs() {
   const [repos, setRepos] = useState<Repository[]>([]);
   const [repositoryId, setRepositoryId] = useState("");
   const [name, setName] = useState("");
-  const [preset, setPreset] = useState("vuln");
+  const [stages, setStages] = useState<Stages>(PRESETS[0].stages);
   const [targetUrl, setTargetUrl] = useState("");
   const [cookies, setCookies] = useState<Credential[]>([]);
   const [credentialId, setCredentialId] = useState("");
@@ -90,7 +86,7 @@ export function Jobs() {
       await api.createJob({
         repository_id: repositoryId,
         name,
-        stage_preset: preset,
+        stages,
         target_url: targetUrl || null,
         target_credential_id: targetUrl && credentialId ? credentialId : null,
         notify_email: notifyEmail,
@@ -149,14 +145,7 @@ export function Jobs() {
           <label htmlFor="job-name" className="mb-1 block text-sm text-slate">Name</label>
           <input id="job-name" className="field" value={name} onChange={(e) => setName(e.target.value)} required />
         </div>
-        <div>
-          <label htmlFor="job-preset" className="mb-1 block text-sm text-slate">Stages</label>
-          <select id="job-preset" className="field" value={preset} onChange={(e) => setPreset(e.target.value)}>
-            {PRESETS.map((p) => (
-              <option key={p.value} value={p.value}>{p.label}</option>
-            ))}
-          </select>
-        </div>
+        <StagePicker id="job-preset" value={stages} onChange={setStages} />
         <div>
           <label htmlFor="job-target" className="mb-1 block text-sm text-slate">
             Live target URL (optional)
@@ -249,7 +238,7 @@ export function Jobs() {
                 </span>
               </div>
               <div className="mono text-xs text-slate">
-                {PRESETS.find((p) => p.value === j.stage_preset)?.label ?? j.stage_preset}
+                {j.stages ? stagesLabel(j.stages) : j.stage_preset}
                 {j.target_url ? ` · ${j.target_url}` : " · source-only"}
                 {j.target_url
                   ? j.target_credential_id
@@ -315,13 +304,13 @@ export function Jobs() {
 // URL parser, which need not agree with the browser's.
 export function editBody(
   job: Job,
-  f: { name: string; preset: string; targetUrl: string; credentialId: string; notifyEmail: boolean },
+  f: { name: string; stages: Stages; targetUrl: string; credentialId: string; notifyEmail: boolean },
 ): Record<string, unknown> {
   const target = f.targetUrl.trim() || null;
   const cookie = target && f.credentialId ? f.credentialId : null;
   const body: Record<string, unknown> = {
     name: f.name.trim(),
-    stage_preset: f.preset,
+    stages: f.stages,
     notify_email: f.notifyEmail,
   };
   if (target !== (job.target_url ?? null)) body.target_url = target;
@@ -366,7 +355,9 @@ export function EditJobDrawer({
   onSaved: () => void | Promise<void>;
 }) {
   const [name, setName] = useState(job.name);
-  const [preset, setPreset] = useState(job.stage_preset);
+  // job.stages is missing only from an older API: start from its preset, not from "none".
+  const [stages, setStages] = useState<Stages>(
+    job.stages ?? PRESETS.find((p) => p.value === job.stage_preset)?.stages ?? PRESETS[0].stages);
   const [targetUrl, setTargetUrl] = useState(job.target_url ?? "");
   const [credentialId, setCredentialId] = useState(job.target_credential_id ?? "");
   const [picked, setPicked] = useState(false);
@@ -386,7 +377,7 @@ export function EditJobDrawer({
     setBusy(true);
     setErr(null);
     try {
-      await api.patchJob(job.id, editBody(job, { name, preset, targetUrl, credentialId, notifyEmail }));
+      await api.patchJob(job.id, editBody(job, { name, stages, targetUrl, credentialId, notifyEmail }));
       await onSaved();
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : "Failed to save the job");
@@ -417,14 +408,7 @@ export function EditJobDrawer({
           <input id="edit-job-name" className="field" value={name} data-autofocus
                  onChange={(e) => setName(e.target.value)} required />
         </div>
-        <div>
-          <label htmlFor="edit-job-preset" className="mb-1 block text-sm text-slate">Stages</label>
-          <select id="edit-job-preset" className="field" value={preset} onChange={(e) => setPreset(e.target.value)}>
-            {PRESETS.map((p) => (
-              <option key={p.value} value={p.value}>{p.label}</option>
-            ))}
-          </select>
-        </div>
+        <StagePicker id="edit-job-preset" value={stages} onChange={setStages} />
         <div>
           <label htmlFor="edit-job-target" className="mb-1 block text-sm text-slate">Live target URL</label>
           <input id="edit-job-target" className="field" value={targetUrl}

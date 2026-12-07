@@ -196,15 +196,22 @@ class TestGreyboxWebMigration:
 
 
 class TestRunJobSettingsMigration:
-    def test_0026_fills_existing_runs_from_their_job_and_is_reversible(self, tmp_path):
-        import uuid
+    """0026 (runs keep the job's settings) and 0027 (stage switches) on a database
+    with the older schema: jobs.stage_preset, runs without their own copy."""
+
+    def _old_database(self, url):
         from scripts.run_migrations import build_config
         from alembic import command
-
-        url = _url(tmp_path)
         cfg = build_config(url)
-        command.upgrade(cfg, "0025_greybox_correlation")
-        uid, rid, jid, run_id, cid = (uuid.uuid4().hex for _ in range(5))
+        # A fresh database is created from the current models; going down to 0025
+        # through 0027 and 0026 leaves the schema as it was before them.
+        command.upgrade(cfg, "head")
+        command.downgrade(cfg, "0025_greybox_correlation")
+        return cfg
+
+    def _insert(self, url, presets):
+        import uuid
+        uid, rid, cid = (uuid.uuid4().hex for _ in range(3))
         with sa.create_engine(url).begin() as c:
             c.execute(sa.text(
                 "INSERT INTO users (id,email,hashed_password,is_active,is_superuser,"
@@ -215,22 +222,56 @@ class TestRunJobSettingsMigration:
                 "pipeline_config,scan_config,is_private,upload_ready,push_patches,"
                 "archived,created_at) VALUES (:r,:u,'R','upload','{}','{}',0,0,0,0,'2026-01-01')"),
                 {"r": rid, "u": uid})
-            c.execute(sa.text(
-                "INSERT INTO jobs (id,created_by,repository_id,name,stage_preset,engine,"
-                "notify_email,pipeline_overrides,target_url,target_credential_id,created_at,"
-                "updated_at) VALUES (:j,:u,:r,'J','full','x',0,'{}','https://app.example',:c,"
-                "'2026-01-01','2026-01-01')"), {"j": jid, "u": uid, "r": rid, "c": cid})
-            c.execute(sa.text(
-                "INSERT INTO runs (id,job_id,trigger_type,status,session_id,data_dir,notified,"
-                "notify_attempts,created_at) VALUES (:i,:j,'manual','succeeded','s','/d',0,0,"
-                "'2026-01-01')"), {"i": run_id, "j": jid})
+            for n, preset in enumerate(presets):
+                jid = uuid.uuid4().hex
+                c.execute(sa.text(
+                    "INSERT INTO jobs (id,created_by,repository_id,name,stage_preset,engine,"
+                    "notify_email,pipeline_overrides,target_url,target_credential_id,created_at,"
+                    "updated_at) VALUES (:j,:u,:r,:n,:p,'x',0,'{}','https://app.example',:c,"
+                    "'2026-01-01','2026-01-01')"),
+                    {"j": jid, "u": uid, "r": rid, "n": preset, "p": preset, "c": cid})
+                c.execute(sa.text(
+                    "INSERT INTO runs (id,job_id,trigger_type,status,session_id,data_dir,notified,"
+                    "notify_attempts,created_at) VALUES (:i,:j,'manual','succeeded','s','/d',0,0,"
+                    "'2026-01-01')"), {"i": uuid.uuid4().hex, "j": jid})
+        return cid
+
+    def test_existing_jobs_and_runs_get_the_switches_of_their_preset(self, tmp_path):
+        from alembic import command
+
+        url = _url(tmp_path)
+        cfg = self._old_database(url)
+        cid = self._insert(url, ["vuln", "vuln_patch", "full"])
         command.upgrade(cfg, "head")
         with sa.create_engine(url).connect() as c:
-            row = c.execute(sa.text(
-                "SELECT stage_preset, target_url, target_credential_id FROM runs")).one()
-        assert tuple(row) == ("full", "https://app.example", cid)
+            jobs = {r[0]: tuple(map(bool, r[1:])) for r in c.execute(sa.text(
+                "SELECT name, run_sca, run_integrity, run_remediation FROM jobs"))}
+            runs = {r[0]: (tuple(map(bool, r[1:4])), r[4], r[5]) for r in c.execute(sa.text(
+                "SELECT jobs.name, runs.run_sca, runs.run_integrity, runs.run_remediation, "
+                "runs.target_url, runs.target_credential_id FROM runs JOIN jobs "
+                "ON jobs.id = runs.job_id"))}
+        expected = {"vuln": (False, False, False), "vuln_patch": (False, False, True),
+                    "full": (True, True, True)}
+        assert jobs == expected
+        assert runs == {k: (v, "https://app.example", cid) for k, v in expected.items()}
+        cols = {x["name"]: x for x in sa.inspect(sa.create_engine(url)).get_columns("jobs")}
+        assert "stage_preset" not in cols
+        # As in a database created from the models: no server default left behind.
+        assert all(cols[f]["default"] is None for f in ("run_sca", "run_integrity", "run_remediation"))
 
+    def test_downgrade_maps_the_switches_back_to_a_preset(self, tmp_path):
+        from alembic import command
+
+        url = _url(tmp_path)
+        cfg = self._old_database(url)
+        self._insert(url, ["vuln", "vuln_patch", "full"])
+        command.upgrade(cfg, "head")
+        with sa.create_engine(url).begin() as c:   # a custom selection: integrity only
+            c.execute(sa.text("UPDATE jobs SET run_integrity = true WHERE name = 'vuln'"))
         command.downgrade(cfg, "0025_greybox_correlation")
+        with sa.create_engine(url).connect() as c:
+            got = dict(c.execute(sa.text("SELECT name, stage_preset FROM jobs")).all())
+        assert got == {"vuln": "full", "vuln_patch": "vuln_patch", "full": "full"}
         cols = {x["name"] for x in sa.inspect(sa.create_engine(url)).get_columns("runs")}
-        assert not {"stage_preset", "target_url", "target_credential_id"} & cols
+        assert not {"run_sca", "target_url", "target_credential_id", "stage_preset"} & cols
         command.upgrade(cfg, "head")

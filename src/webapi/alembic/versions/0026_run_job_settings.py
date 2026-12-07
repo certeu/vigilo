@@ -38,6 +38,12 @@ def upgrade() -> None:
             if "target_credential_id" in missing:
                 batch.add_column(sa.Column("target_credential_id", sa.Uuid(), nullable=True))
                 batch.create_foreign_key(_FK, "credentials", ["target_credential_id"], ["id"])
+    # A database created from newer models has no jobs.stage_preset (0027), and its
+    # runs no runs.stage_preset to fill: nothing to copy then.
+    cols, _fks = _runs()
+    job_cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("jobs")}
+    if "stage_preset" not in cols or "stage_preset" not in job_cols:
+        return
     # Runs from before get the job's current values (see above). Only runs without their
     # own copy yet.
     sub = "(SELECT jobs.{0} FROM jobs WHERE jobs.id = runs.job_id)"

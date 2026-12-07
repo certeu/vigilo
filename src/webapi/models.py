@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from src.types.stages import StageSelection, preset_for, stages_for_preset
 from src.webapi.db import Base
 
 ROLE_ADMIN = "admin"
@@ -170,7 +171,11 @@ class Job(Base):
         ForeignKey("repositories.id"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    stage_preset: Mapped[str] = mapped_column(String(16), nullable=False)  # see src.types.stages.VALID_PRESETS
+    # The optional stages the job runs (src.types.stages.StageSelection; migration
+    # 0027 replaced the stage_preset column). stage_preset is derived from them.
+    run_sca: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    run_integrity: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    run_remediation: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     target_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # Legacy column, always "whitebox"; not read or exposed by the API.
     engine: Mapped[str] = mapped_column(String(16), default="whitebox", nullable=False)
@@ -190,6 +195,25 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
     )
+
+    @property
+    def stages(self) -> StageSelection:
+        return StageSelection(run_sca=bool(self.run_sca), run_integrity=bool(self.run_integrity),
+                              run_remediation=bool(self.run_remediation))
+
+    @stages.setter
+    def stages(self, sel: StageSelection) -> None:
+        self.run_sca, self.run_integrity, self.run_remediation = (
+            sel.run_sca, sel.run_integrity, sel.run_remediation)
+
+    @property
+    def stage_preset(self) -> str:
+        """The preset matching the job's stages, or ``custom``."""
+        return preset_for(self.stages)
+
+    @stage_preset.setter
+    def stage_preset(self, preset: str) -> None:
+        self.stages = stages_for_preset(preset)
 
 
 class Run(Base):
@@ -217,10 +241,12 @@ class Run(Base):
     total_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     error_summary: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     gitlab_mr_iid: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # The job's scan settings when the run was created (migration 0026): a job edited
-    # later must change neither what a queued run scans nor how an earlier run reads.
-    # NULL stage_preset marks a run made before that; it falls back to the job.
-    stage_preset: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The job's scan settings when the run was created (migrations 0026, 0027): a job
+    # edited later must change neither what a queued run scans nor how an earlier run
+    # reads. NULL stages mark a run made before that; it falls back to the job.
+    run_sca: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    run_integrity: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    run_remediation: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     target_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     target_credential_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("credentials.id"), nullable=True
@@ -239,6 +265,25 @@ class Run(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )
+
+    @property
+    def stages(self) -> StageSelection | None:
+        """The stages the run was created with; None on a run from before runs kept
+        their own copy."""
+        if self.run_sca is None:
+            return None
+        return StageSelection(run_sca=bool(self.run_sca), run_integrity=bool(self.run_integrity),
+                              run_remediation=bool(self.run_remediation))
+
+    @stages.setter
+    def stages(self, sel: StageSelection) -> None:
+        self.run_sca, self.run_integrity, self.run_remediation = (
+            sel.run_sca, sel.run_integrity, sel.run_remediation)
+
+    @property
+    def stage_preset(self) -> str | None:
+        sel = self.stages
+        return None if sel is None else preset_for(sel)
 
 
 class RunSecret(Base):

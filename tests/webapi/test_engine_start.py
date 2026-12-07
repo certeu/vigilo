@@ -30,7 +30,8 @@ def _run(tmp_path) -> SimpleNamespace:
 
 
 def _job(**kw) -> SimpleNamespace:
-    base = dict(target_url="http://target.test", stage_preset="full",
+    from src.types.stages import StageSelection
+    base = dict(target_url="http://target.test", stages=StageSelection(),
                 target_credential_id=None, created_by=uuid.uuid4())
     base.update(kw)
     return SimpleNamespace(**base)

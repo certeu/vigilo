@@ -5,6 +5,7 @@ import { api, type Job, type Repository, type Run } from "../api/client";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { StatusDot } from "../components/StatusDot";
 import { statusLabel } from "../lib/status";
+import { runStagesLabel } from "./jobStages";
 
 export function RunsList() {
   const [runs, setRuns] = useState<Run[]>([]);
@@ -86,7 +87,7 @@ export function RunsList() {
                       {repo?.name ?? "—"}
                     </Link>
                   </td>
-                  <td className="px-4 py-3 mono text-slate">{run.stage_preset ?? job?.stage_preset ?? "—"}</td>
+                  <td className="px-4 py-3 mono text-slate">{runStagesLabel(run, job)}</td>
                   <td className="px-4 py-3 mono text-slate">{run.current_phase ?? "—"}</td>
                   <td className="px-4 py-3 mono text-slate">
                     {run.total_cost_usd != null ? `$${run.total_cost_usd.toFixed(2)}` : "—"}
