@@ -452,11 +452,21 @@ def _registry() -> dict[str, ToolSpec]:
 _TOOLS: dict[str, ToolSpec] | None = None
 
 
-def get(tool_id: str) -> ToolSpec | None:
+def _tools() -> dict[str, ToolSpec]:
     global _TOOLS
     if _TOOLS is None:
         _TOOLS = _registry()
-    return _TOOLS.get(tool_id)
+    return _TOOLS
+
+
+def get(tool_id: str) -> ToolSpec | None:
+    return _tools().get(tool_id)
+
+
+def ids() -> list[str]:
+    """The registered tool ids: the same (cached) registry ``get`` reads, so an id
+    listed here always resolves."""
+    return list(_tools())
 
 
 def excerpt(text: str, needle: str | None = None, width: int = 160) -> str:

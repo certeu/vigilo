@@ -24,11 +24,24 @@ from typing import Literal, Mapping
 
 import aiofiles
 
+from src.audit.redact import redact
+
 logger = logging.getLogger(__name__)
 
 ExecutorType = Literal["claude", "opencode", "codex"]
 
 StreamCallback = Callable[[str, int, str], Awaitable[None]]
+
+
+def echo(line: str) -> None:
+    """Print an agent progress line to the worker's stdout, with run secrets masked.
+
+    The executors echo what an agent says and runs, and its commands can carry a run
+    secret (the login instructions hand it the session cookie as ``cookie-set`` and
+    ``curl -H 'Cookie: ...'`` commands). Stdout goes to the container log, which the
+    audit writers' redaction does not reach, so every line passes through it here.
+    """
+    print(redact(line))
 
 
 @dataclass
@@ -116,7 +129,7 @@ async def _write_error_log(
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "agent": agent_name,
                 "executor": executor_label,
-                "error": error_msg[:500],
+                "error": redact(error_msg)[:500],
                 "duration_ms": duration_ms,
                 "turns": turn_count,
                 "cost": cost_usd,
@@ -133,7 +146,7 @@ def _parse_stream_line(raw: str) -> dict | None:
     try:
         return json.loads(line)
     except json.JSONDecodeError:
-        logger.debug("Skipping malformed stream line: %s", line[:200])
+        logger.debug("Skipping malformed stream line: %s", redact(line)[:200])
         return None
 
 

@@ -18,13 +18,9 @@ from tests.greybox_web.test_redaction import NEEDLES, SECRET
 
 
 @pytest.fixture
-async def done_run(client, user_token, live_target, session_maker):
-    r = await start_run(client, user_token, live_target["id"],
-                        key=f"ta-{uuid.uuid4().hex[:12]}")
-    assert r.status_code == 201, r.text
-    await run_worker_once(session_maker)
-    return (await client.get(f"/greybox/runs/{r.json()['id']}",
-                             headers=h(user_token))).json()
+def done_run(standard_run):
+    """The standard run (recorded once per session, see conftest)."""
+    return standard_run["run"]
 
 
 async def _traffic(client, token, rid, **params):

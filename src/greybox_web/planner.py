@@ -113,6 +113,10 @@ class PlannerState:
     # resumed process re-registers nothing (the definition work orders remain in
     # the story) — dynamic tools exist while the run's process defines them.
     dynamic_tools: dict[str, tools.ToolSpec] = field(default_factory=dict)
+    # id -> fingerprint of the spec that defined it: the same definition proposed
+    # again (the model had not seen its own pending one yet) is a plain duplicate;
+    # another spec under an existing id is a conflict worth a warning
+    dynamic_specs: dict[str, str] = field(default_factory=dict)
     # The capabilities this run may use (``modes.py``): derived from the target's
     # assessment mode. None = unrestricted (legacy callers and unit tests).
     capabilities: Any = None
@@ -183,6 +187,11 @@ def _seed_variant(url: str) -> str:
 # ============================================================ evidence verification
 
 
+def _spec_fingerprint(spec: Any) -> str:
+    """Canonical form of a tool definition's spec (identical proposals match)."""
+    return json.dumps(spec, sort_keys=True, default=str)
+
+
 def verification_specs(findings, dynamic_tools: dict[str, Any] | None = None) \
         -> list[WorkOrderSpec]:
     """A candidate finding gets a ``verify.*`` work order (priority 10). This is the
@@ -251,10 +260,12 @@ class Planner:
                 composed, _ = toolsmith.check_spec(spec_raw)
                 if composed is not None and composed["id"] not in st.dynamic_tools:
                     st.dynamic_tools.update(toolsmith.registry_entries(composed))
+                    st.dynamic_specs[composed["id"]] = _spec_fingerprint(spec_raw)
             elif w.tool == "tool.define":
                 dyn, _ = dynspec.validate_spec(spec_raw)
                 if dyn is not None and dyn.id not in st.dynamic_tools:
                     st.dynamic_tools.update(dynspec.registry_entries(dyn))
+                    st.dynamic_specs[dyn.id] = _spec_fingerprint(spec_raw)
         st.planned_assets |= {w.asset_id for w in wos if w.asset_id is not None}
         st.initial_tools_done |= {w.tool for w in wos if w.tool in DISCOVERY_INITIAL
                                   and w.status in ("done", "failed", "skipped",
@@ -460,6 +471,8 @@ class Planner:
                 return await self._reject(
                     session, spec, "invalid_spec",
                     "; ".join(spec_errors)[:300] or "invalid spec")
+            if st.dynamic_specs.get(dyn_tool.id) == _spec_fingerprint(params.get("spec")):
+                return Rejection("duplicate")
             if tools.get(dyn_tool.id) is not None or dyn_tool.id in st.dynamic_tools:
                 return await self._reject(
                     session, spec, "tool_duplicate",
@@ -490,6 +503,9 @@ class Planner:
                         session, spec, "capability_not_allowed",
                         f"{composed['id']} declares {', '.join(missing)}, which this "
                         f"{st.capabilities.mode} assessment does not authorise")
+            if st.dynamic_specs.get(composed["id"]) == _spec_fingerprint(
+                    params.get("spec")):
+                return Rejection("duplicate")
             if tools.get(composed["id"]) is not None \
                     or composed["id"] in st.dynamic_tools:
                 return await self._reject(
@@ -561,8 +577,10 @@ class Planner:
             # the instrument exists from this admission on: claim, verification and
             # the exploration knowledge resolve it through the run-scoped registry
             st.dynamic_tools.update(dynspec.registry_entries(dyn_tool))
+            st.dynamic_specs[dyn_tool.id] = _spec_fingerprint(params.get("spec"))
         if composed is not None:
             st.dynamic_tools.update(toolsmith.registry_entries(composed))
+            st.dynamic_specs[composed["id"]] = _spec_fingerprint(params.get("spec"))
         wo = await self._write_wo(session, gtx, spec, kind=kind, params=params,
                                   priority=priority, dedup=dedup, asset_key=asset_key,
                                   parent_node_id=parent_node_id, lead=lead)

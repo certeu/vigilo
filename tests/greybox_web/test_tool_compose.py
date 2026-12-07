@@ -313,10 +313,17 @@ async def test_off_scope_input_source_and_duplicate_are_refused(
         _wo("tool.compose", {"spec": _spec(inputs=[base_url + "api/notes"])},
             "compose-ok")])
     assert isinstance(ok[0], GreyboxWorkOrder)
+    # the same composition proposed again: a routine duplicate (silent)
     again = await _admit(session_maker, pl, [
         _wo("tool.compose", {"spec": _spec(inputs=[base_url + "api/notes"])},
             "compose-again")])
-    assert isinstance(again[0], Rejection) and again[0].reason == "tool_duplicate"
+    assert isinstance(again[0], Rejection) and again[0].reason == "duplicate"
+    # ANOTHER composition under the existing id: a conflict, refused and recorded
+    other = await _admit(session_maker, pl, [
+        _wo("tool.compose", {"spec": {**_spec(inputs=[base_url + "api/notes"]),
+                                      "title": "another analyser"}},
+            "compose-other")])
+    assert isinstance(other[0], Rejection) and other[0].reason == "tool_duplicate"
 
 
 async def test_execution_reads_only_declared_in_scope_inputs(

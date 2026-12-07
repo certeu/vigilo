@@ -820,9 +820,8 @@ def _unusable_capabilities() -> set[str]:
 
 
 def _registered_ids() -> list[str]:
-    """Registered tool ids without instantiating anything heavy."""
-    from src.greybox_web.tools import _registry          # same package
-    return list(_registry().keys())
+    """Registered tool ids: the cached registry ``tool_registry.get`` reads."""
+    return tool_registry.ids()
 
 
 def _active_probe_ids() -> set[str]:
@@ -848,10 +847,16 @@ def _cut(path: tuple[str, ...], n: int):
 
 
 # Trimming stages, least valuable first; applied one by one until the snapshot fits.
+# The operations are derived from the endpoints and are the largest section on a
+# typical target, so they shrink early: cutting the endpoints and the work history
+# first would hide the surface (a login form) and what was already done, and the
+# model would repeat itself instead of advancing.
 _STAGES = (
     _cut(("delta",), 8), _cut(("observations",), 10),
+    _cut(("operations",), 20),
     _cut(("assets", "parameters"), 20), _cut(("hypotheses", "settled"), 5),
-    _cut(("work", "recent"), 8), _cut(("work", "history"), 50),
+    _cut(("work", "recent"), 8), _cut(("operations",), 10),
+    _cut(("work", "history"), 50),
     _cut(("assets", "endpoints"), 30), _cut(("gaps", "parameters"), 6),
     _cut(("gaps", "endpoints"), 4), _cut(("observations",), 5),
     _cut(("work", "pending"), 10), _cut(("work", "history"), 20),

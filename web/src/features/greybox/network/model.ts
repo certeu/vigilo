@@ -126,42 +126,58 @@ export interface CoverageSummary {
   definition: string;
   /** "server" when the API reported it, "local" when derived from the loaded nodes. */
   source: "server" | "local";
+  /** In-scope paths that only answered 404/410, left out of both counts. */
+  notFound: number;
 }
 
-export const DEFAULT_COVERAGE_DEFINITION = "Share of in-scope pages and API endpoints that at least one work order has tested. Static assets are not counted.";
+const NOT_FOUND_NOTE = "Paths that only answered 404/410 (probes that found nothing) are not counted.";
+export const DEFAULT_COVERAGE_DEFINITION = `Share of in-scope pages and API endpoints that at least one work order has tested. Static assets are not counted. ${NOT_FOUND_NOTE}`;
 
 export function coverageFraction(inScope: number, tested: number): number | null {
   if (!(inScope > 0)) return null;
   return Math.max(0, Math.min(1, tested / inScope));
 }
 
-/** The server's coverage when given, else counted from the loaded endpoint nodes. */
+/**
+ * The server's coverage when given, else counted from the loaded endpoint nodes. Either way,
+ * the loaded not-found paths (isNotFoundEndpoint) are left out: the server counts them as
+ * in scope, which would understate coverage with every probe that found nothing.
+ */
 export function coverageSummary(state: Pick<AssetGraphState, "coverage" | "nodes">): CoverageSummary {
   let inScope: number;
   let tested: number;
   let source: CoverageSummary["source"];
+  let notFound = 0;
+  let notFoundTested = 0;
+  for (const n of state.nodes.values()) {
+    if (!isNotFoundEndpoint(n)) continue;
+    notFound++;
+    if (n.tested) notFoundTested++;
+  }
   if (state.coverage) {
-    inScope = state.coverage.in_scope_endpoints;
-    tested = Math.min(state.coverage.tested_endpoints, inScope);
+    inScope = Math.max(0, state.coverage.in_scope_endpoints - notFound);
+    tested = Math.min(Math.max(0, state.coverage.tested_endpoints - notFoundTested), inScope);
     source = "server";
   } else {
     inScope = 0;
     tested = 0;
     for (const n of state.nodes.values()) {
-      if (n.kind !== "endpoint" || !n.in_scope || isFoldedStatic(n)) continue;
+      if (n.kind !== "endpoint" || !n.in_scope || foldKind(n)) continue;
       inScope++;
       if (n.tested) tested++;
     }
     source = "local";
   }
   const fraction = coverageFraction(inScope, tested);
+  const given = state.coverage?.definition;
   return {
     inScope,
     tested,
     fraction,
     percent: fraction === null ? null : Math.round(fraction * 100),
-    definition: state.coverage?.definition || DEFAULT_COVERAGE_DEFINITION,
+    definition: given ? (notFound > 0 ? `${given} ${NOT_FOUND_NOTE}` : given) : DEFAULT_COVERAGE_DEFINITION,
     source,
+    notFound,
   };
 }
 
@@ -293,6 +309,19 @@ function tlsText(v: unknown): string | null {
   return parts.length ? parts.join(", ") : null;
 }
 
+/** Technologies without case-insensitive repeats and without the server banner (shown on its own). */
+export function uniqueTech(list: readonly string[], server: string | null = null): string[] {
+  const seen = new Set<string>(server ? [server.trim().toLowerCase()] : []);
+  const out: string[] = [];
+  for (const t of list) {
+    const k = t.trim().toLowerCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(t.trim());
+  }
+  return out;
+}
+
 /** Maps `service.data.surface` (tolerating absent or partial pieces). Returns null with no surface at all. */
 export function serviceSurface(data: Record<string, unknown> | null | undefined): ServiceSurface | null {
   const s = data?.surface;
@@ -342,9 +371,10 @@ export function serviceSurface(data: Record<string, unknown> | null | undefined)
       }
     : null;
   const riskScore = num(s.risk_score) === null ? null : Math.max(0, Math.min(100, Math.round(num(s.risk_score)!)));
+  const server = str(s.server);
   const out: ServiceSurface = {
-    server: str(s.server),
-    technologies: strList(s.technologies),
+    server,
+    technologies: uniqueTech(strList(s.technologies), server),
     headers: { present, missing, presentCount, missingCount, total, ratio: total > 0 ? presentCount / total : null },
     cookies,
     cors,
@@ -453,6 +483,62 @@ export function isFoldedStatic(n: AssetNode): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Not-found paths (probes that only ever got 404/410): folded like statics
+// ---------------------------------------------------------------------------
+
+const NOT_FOUND_CODES = new Set([404, 410]);
+
+/** HTTP status codes seen for an endpoint (data.status_codes and data.surface.status_codes), ascending. */
+export function endpointStatusCodes(n: Pick<AssetNode, "data">): number[] {
+  const surf = n.data?.surface;
+  const raw = [...listish(n.data?.status_codes), ...(isRec(surf) ? listish(surf.status_codes) : [])];
+  const codes = new Set<number>();
+  for (const r of raw) {
+    const c = Number.parseInt(r, 10);
+    if (c >= 100 && c <= 599) codes.add(c);
+  }
+  return [...codes].sort((a, b) => a - b);
+}
+
+/**
+ * An in-scope endpoint that was requested and only ever answered 404/410, with no finding
+ * (e.g. /actuator, /swagger.json guessed by a probe): not attack surface. Folded into one
+ * "not found" group per service and left out of the counts. Statics take precedence.
+ */
+export function isNotFoundEndpoint(n: AssetNode): boolean {
+  if (n.kind !== "endpoint" || !n.in_scope || n.finding_count > 0 || isFoldedStatic(n)) return false;
+  const codes = endpointStatusCodes(n);
+  return codes.length > 0 && codes.every((c) => NOT_FOUND_CODES.has(c));
+}
+
+/** Why an endpoint is folded away by default, or null when it is shown. */
+export function foldKind(n: AssetNode): "static" | "not_found" | null {
+  return isFoldedStatic(n) ? "static" : isNotFoundEndpoint(n) ? "not_found" : null;
+}
+
+// ---------------------------------------------------------------------------
+// Discovery source ("Found by")
+// ---------------------------------------------------------------------------
+
+/** Short labels for `data.source` (browser:* -> Browser, script:* -> JavaScript, ...); an endpoint without one was requested by a probe. */
+export function foundByLabels(n: Pick<AssetNode, "kind" | "data">): string[] {
+  const src = n.data?.source;
+  const list = typeof src === "string" ? [src] : strList(src);
+  const out: string[] = [];
+  for (const s of list) {
+    const low = s.trim().toLowerCase();
+    if (!low) continue;
+    const label = low.startsWith("browser:") || low === "browser" ? "Browser"
+      : low.startsWith("script:") || low === "script" ? "JavaScript"
+      : low.includes("robots") || low.includes("sitemap") ? "robots/sitemap"
+      : s.trim().length > 24 ? `${s.trim().slice(0, 23)}…` : s.trim();
+    if (!out.includes(label)) out.push(label);
+  }
+  if (!out.length && n.kind === "endpoint") out.push("Probe");
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Structure helpers
 // ---------------------------------------------------------------------------
 
@@ -524,6 +610,8 @@ export interface ViewNode {
     isStatic?: boolean;
     /** Summed response size of a static group, when known. */
     bytes?: number | null;
+    /** The group of paths that only answered 404/410. */
+    notFound?: boolean;
   };
   /** Endpoint: parameter count and whether its parameters are shown. */
   params?: { count: number; expanded: boolean };
@@ -556,12 +644,15 @@ export interface ViewOptions {
   showDefenses: boolean;
   /** Static asset groups start expanded (default false: one collapsed group per prefix). */
   showStatic?: boolean;
+  /** The not-found group starts expanded (default false: one collapsed group per service). */
+  showNotFound?: boolean;
   /** Ids that must be visible (selection / deep link): their cluster is expanded. */
   reveal?: ReadonlySet<string>;
 }
 
 export const clusterId = (service: string, prefix: string) => `cluster:${service}|${prefix}`;
 export const staticClusterId = (service: string, prefix: string) => `cluster:${service}|static:${prefix}`;
+export const notFoundClusterId = (service: string) => `cluster:${service}|notfound`;
 
 const byVersion = (a: AssetNode, b: AssetNode) => a.version - b.version || a.id.localeCompare(b.id);
 
@@ -579,7 +670,8 @@ export function deriveNetworkView(state: Pick<AssetGraphState, "nodes" | "edges"
   for (const l of kids.values()) l.sort(byVersion);
   roots.sort((a, b) => kindOrder(a.kind) - kindOrder(b.kind) || byVersion(a, b));
 
-  const endpointCount = [...nodes.values()].filter((n) => n.kind === "endpoint" && !isFoldedStatic(n)).length;
+  // Same figure as kindCounts().endpoint: statics and not-found paths are folded and not counted.
+  const endpointCount = [...nodes.values()].filter((n) => n.kind === "endpoint" && !foldKind(n)).length;
   const autoCollapsed = endpointCount > AUTO_COLLAPSE_ENDPOINTS;
   const out: ViewNode[] = [];
   /** Hidden asset id -> the visible node that stands for it (its cluster). */
@@ -653,9 +745,30 @@ export function deriveNetworkView(state: Pick<AssetGraphState, "nodes" | "edges"
     }
   };
 
+  const emitNotFound = (owner: AssetNode, group: AssetNode[]) => {
+    const cid = notFoundClusterId(owner.id);
+    const revealed = !!opts.reveal && group.some((g) => opts.reveal!.has(g.id) || (kids.get(g.id) ?? []).some((k) => opts.reveal!.has(k.id)));
+    const expanded = opts.clusterOverrides.get(cid) ?? (revealed || !!opts.showNotFound);
+    out.push({
+      id: cid, kind: "cluster", asset: null, parent: owner.id,
+      cluster: { prefix: "not found", total: group.length, tested: group.filter((g) => g.tested).length, findings: 0, expanded, service: owner.id, notFound: true },
+    });
+    for (const g of group) {
+      if (expanded) {
+        out.push({ id: g.id, kind: "endpoint", asset: g, parent: cid });
+        addParams(g);
+      } else {
+        stand.set(g.id, cid);
+        hiddenEndpoints++;
+        for (const p of kids.get(g.id) ?? []) stand.set(p.id, cid);
+      }
+    }
+  };
+
   const emitEndpoints = (owner: AssetNode, all: AssetNode[]) => {
-    const eps = all.filter((e) => !isFoldedStatic(e));
+    const eps = all.filter((e) => !foldKind(e));
     const statics = all.filter(isFoldedStatic);
+    const notFound = all.filter(isNotFoundEndpoint);
     const byPrefix = new Map<string, AssetNode[]>();
     for (const e of eps) {
       const p = pathPrefix(endpointPath(e));
@@ -701,6 +814,7 @@ export function deriveNetworkView(state: Pick<AssetGraphState, "nodes" | "edges"
         }
       }
     }
+    if (notFound.length) emitNotFound(owner, notFound);
     if (statics.length) emitStatic(owner, statics);
   };
 
@@ -772,6 +886,8 @@ export interface AssetFilters {
   query: string;
   /** Include folded static assets (and their parameters). */
   showStatic?: boolean;
+  /** Include the folded not-found paths (and their parameters). */
+  showNotFound?: boolean;
 }
 
 export const NO_ASSET_FILTERS: AssetFilters = { kind: "all", state: "all", query: "" };
@@ -780,7 +896,7 @@ export function filterAssets(nodes: Iterable<AssetNode>, f: AssetFilters): Asset
   const q = f.query.trim().toLowerCase();
   const out: AssetNode[] = [];
   const all = [...nodes];
-  const hidden = f.showStatic ? new Set<string>() : hiddenStaticIds(all);
+  const hidden = hiddenFoldedIds(all, f);
   for (const n of all) {
     if (hidden.has(n.id)) continue;
     if (f.kind !== "all" && n.kind !== f.kind) continue;
@@ -796,12 +912,33 @@ export function filterAssets(nodes: Iterable<AssetNode>, f: AssetFilters): Asset
   );
 }
 
-/** Ids of folded static endpoints and of their parameters. */
-export function hiddenStaticIds(nodes: Iterable<AssetNode>): Set<string> {
+function foldedIds(nodes: Iterable<AssetNode>, pred: (n: AssetNode) => boolean): Set<string> {
   const all = [...nodes];
-  const ids = new Set(all.filter(isFoldedStatic).map((n) => n.id));
+  const ids = new Set(all.filter(pred).map((n) => n.id));
   for (const n of all) if (n.kind === "parameter" && n.parent_id && ids.has(n.parent_id)) ids.add(n.id);
   return ids;
+}
+
+/** Ids of folded static endpoints and of their parameters. */
+export const hiddenStaticIds = (nodes: Iterable<AssetNode>): Set<string> => foldedIds(nodes, isFoldedStatic);
+
+/** Ids of folded not-found endpoints and of their parameters. */
+export const hiddenNotFoundIds = (nodes: Iterable<AssetNode>): Set<string> => foldedIds(nodes, isNotFoundEndpoint);
+
+/** Ids folded away given the "show static" / "show not found" toggles. */
+export function hiddenFoldedIds(nodes: Iterable<AssetNode>, show: { showStatic?: boolean; showNotFound?: boolean } = {}): Set<string> {
+  const all = [...nodes];
+  return foldedIds(all, (n) => {
+    const k = foldKind(n);
+    return (k === "static" && !show.showStatic) || (k === "not_found" && !show.showNotFound);
+  });
+}
+
+/** Paths of the folded not-found endpoints, sorted (for "hidden" summaries). */
+export function notFoundPaths(nodes: Iterable<AssetNode>): string[] {
+  const out = new Set<string>();
+  for (const n of nodes) if (isNotFoundEndpoint(n)) out.add(endpointPath(n));
+  return [...out].sort();
 }
 
 export interface StaticGroupSummary { prefix: string; files: number; bytes: number | null }
@@ -820,19 +957,37 @@ export function staticGroups(nodes: Iterable<AssetNode>): StaticGroupSummary[] {
   return [...m.values()].sort((a, b) => b.files - a.files || a.prefix.localeCompare(b.prefix));
 }
 
-/** Counts per kind for the toolbar. */
-export function kindCounts(nodes: Iterable<AssetNode>): Record<AssetKind, number> & { staticAssets: number } {
+/**
+ * Counts per kind for the toolbar. Folded endpoints (and their parameters) are counted apart:
+ * endpoint + staticAssets + notFound is every endpoint asset of the run.
+ */
+export function kindCounts(nodes: Iterable<AssetNode>): Record<AssetKind, number> & { staticAssets: number; notFound: number } {
   const all = [...nodes];
-  const hidden = hiddenStaticIds(all);
-  const c = { host: 0, service: 0, endpoint: 0, parameter: 0, defense: 0, staticAssets: 0 };
+  const hidden = hiddenFoldedIds(all);
+  const c = { host: 0, service: 0, endpoint: 0, parameter: 0, defense: 0, staticAssets: 0, notFound: 0 };
   for (const n of all) {
     if (hidden.has(n.id)) {
-      if (n.kind === "endpoint") c.staticAssets++;
+      const k = n.kind === "endpoint" ? foldKind(n) : null;
+      if (k === "static") c.staticAssets++;
+      else if (k === "not_found") c.notFound++;
       continue;
     }
     c[n.kind]++;
   }
   return c;
+}
+
+/** In-scope not-found paths of one service (they are inside the server's per-service endpoint figures). */
+export function serviceNotFound(serviceId: string, state: Pick<AssetGraphState, "nodes" | "edges">): { total: number; tested: number } {
+  const parents = parentMap(state);
+  let total = 0;
+  let tested = 0;
+  for (const n of state.nodes.values()) {
+    if (!isNotFoundEndpoint(n) || owningService(n.id, state.nodes, parents)?.id !== serviceId) continue;
+    total++;
+    if (n.tested) tested++;
+  }
+  return { total, tested };
 }
 
 /** Service label without the scheme's default port ("https://h:443" -> "https://h"). */

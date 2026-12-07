@@ -206,7 +206,10 @@ def test_identical_unproductive_or_failing_actions_are_refused():
              _step("discovery.scripts", {"url": "u", "max_scripts": 5}, y=0),
              _step("tool.x", {"args": {"a": 1}}, "failed", err="KeyError: 'b'"),
              _step("tool.x", {"args": {"a": 1}}, "failed", err="KeyError: 'b'")]
-    assert progress.refusal(steps, "discovery.scripts", {"url": "u"}) is None
+    # a productive run is not repeated either: its answer is already known
+    assert progress.refusal(steps, "discovery.scripts", {"url": "u"})[0] == \
+        "no_new_information"
+    assert progress.refusal(steps, "discovery.scripts", {"url": "w"}) is None
     r = progress.refusal(steps, "discovery.scripts", {"max_scripts": 5, "url": "u"})
     assert r and r[0] == "no_new_information"
     assert progress.refusal(steps, "tool.x", {"args": {"a": 1}})[0] == "repeated_failure"
@@ -217,6 +220,21 @@ def test_identical_unproductive_or_failing_actions_are_refused():
     assert s["failing"][0]["runs"] == 2 and "KeyError" in s["failing"][0]["last_error"]
     assert "PROGRESS CHECK" in progress.warning(s)
     assert progress.warning(progress.summary(steps[:1])) == ""
+
+
+def test_repeat_detection_ignores_url_spelling_and_wait_time():
+    steps = [_step("browser.visit", {"url": "https://h.example/api/x", "wait_ms": 500},
+                   y=3)]
+    assert progress.refusal(steps, "browser.visit",
+                            {"url": "https://h.example:443/api/x", "wait_ms": 900})
+    assert progress.refusal(steps, "browser.visit",
+                            {"url": "https://h.example/api/x", "session": "anon"}) is None
+    # a hash route is a different page
+    assert progress.refusal(steps, "browser.visit",
+                            {"url": "https://h.example/api/x#/settings"}) is None
+    # analysers over recorded data may be re-run while they keep producing
+    recorded = [_step("tool.refs", {"args": {}}, y=2)]
+    assert progress.refusal(recorded, "tool.refs", {"args": {}}) is None
 
 
 # ------------------------------------------------------------------ routes

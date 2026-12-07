@@ -10,7 +10,7 @@ import type { StreamState } from "../events";
 import { AssetDrawer } from "./AssetDrawer";
 import { AssetsTable, assetTitle } from "./AssetsTable";
 import { CoverageBar } from "./CoverageBar";
-import { displayService, kindCounts, owningService, parentMap, VISUAL_STYLE, type AssetVisual } from "./model";
+import { displayService, kindCounts, owningService, parentMap, serviceNotFound, VISUAL_STYLE, type AssetVisual } from "./model";
 import { SurfacePanel } from "./SurfacePanel";
 import { useAssetGraph, type UseAssetGraphOptions } from "./useAssetGraph";
 
@@ -98,6 +98,7 @@ export function NetworkTab({ runId, runStatus, options }: NetworkTabProps) {
   const [mode, setMode] = useState<"map" | "table">("map");
   const [showLinks, setShowLinks] = useState(false);
   const [showStatic, setShowStatic] = useState(false);
+  const [showNotFound, setShowNotFound] = useState(false);
   const [follow, setFollow] = useState(false);
   const [fitNonce, setFitNonce] = useState(0);
   const [centerOn, setCenterOn] = useState<{ id: string; nonce: number } | null>(null);
@@ -149,6 +150,8 @@ export function NetworkTab({ runId, runStatus, options }: NetworkTabProps) {
   const surfaceNode = (surfaceService && graph.nodes.get(surfaceService)) || services[0] || null;
   const selectedNode = assetParam ? graph.nodes.get(assetParam) ?? null : null;
   const counts = useMemo(() => kindCounts(graph.nodes.values()), [graph.nodes]);
+  const surfaceNotFound = useMemo(() => (surfaceNode ? serviceNotFound(surfaceNode.id, graph) : undefined), [surfaceNode, graph]);
+  const folded = [counts.notFound > 0 ? `+${counts.notFound} not found` : "", counts.staticAssets > 0 ? `+${counts.staticAssets} static` : ""].filter(Boolean).join(", ");
   const ls = live?.state ?? null;
   const li = ls ? LIVE[ls] : { label: "Live", dot: "bg-emerald-600" };
   const time = updatedAt ? new Date(updatedAt).toISOString().slice(11, 19) : null;
@@ -170,7 +173,7 @@ export function NetworkTab({ runId, runStatus, options }: NetworkTabProps) {
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-line bg-surface px-3 py-2.5">
         <CoverageBar graph={graph} />
         <p className="text-[13px] tabular-nums text-slate">
-          {counts.host} host{counts.host === 1 ? "" : "s"} · {counts.service} service{counts.service === 1 ? "" : "s"} · {counts.endpoint} endpoint{counts.endpoint === 1 ? "" : "s"}{counts.staticAssets > 0 ? ` (+ ${counts.staticAssets} static asset${counts.staticAssets === 1 ? "" : "s"})` : ""} · {counts.parameter} parameter{counts.parameter === 1 ? "" : "s"}
+          {counts.host} host{counts.host === 1 ? "" : "s"} · {counts.service} service{counts.service === 1 ? "" : "s"} · <span title="Endpoints that answered or were referenced. Paths that only answered 404/410 and static assets (scripts, stylesheets, fonts, images) are folded and counted apart; together they make the run's endpoint total.">{counts.endpoint} endpoint{counts.endpoint === 1 ? "" : "s"}{folded ? ` (${folded})` : ""}</span> · {counts.parameter} parameter{counts.parameter === 1 ? "" : "s"}
           {counts.defense > 0 ? ` · ${counts.defense} defense${counts.defense === 1 ? "" : "s"}` : ""}
         </p>
       </div>
@@ -194,6 +197,11 @@ export function NetworkTab({ runId, runStatus, options }: NetworkTabProps) {
           {counts.staticAssets > 0 && (
             <Toggle pressed={showStatic} onClick={() => setShowStatic((v) => !v)} title="Static assets (scripts, stylesheets, fonts, images) are folded into one group per prefix; show them individually">
               Show static assets ({counts.staticAssets})
+            </Toggle>
+          )}
+          {counts.notFound > 0 && (
+            <Toggle pressed={showNotFound} onClick={() => setShowNotFound((v) => !v)} title="Paths that only ever answered 404/410 (probes that found nothing) are folded into one group per service and left out of coverage; show them individually">
+              Show not found ({counts.notFound})
             </Toggle>
           )}
           {mode === "map" && (
@@ -232,11 +240,11 @@ export function NetworkTab({ runId, runStatus, options }: NetworkTabProps) {
         )}
         <div className="relative min-h-0 flex-1">
           {mode === "table" ? (
-            <AssetsTable graph={graph} selected={assetParam} onOpen={openAndCentre} showStatic={showStatic} />
+            <AssetsTable graph={graph} selected={assetParam} onOpen={openAndCentre} showStatic={showStatic} showNotFound={showNotFound} />
           ) : (
             <ErrorBoundary label="the network map">
               <Suspense fallback={<div role="status" className="flex h-full items-center justify-center text-sm text-slate">Loading the map…</div>}>
-                <NetworkMap graph={graph} selected={assetParam} onOpen={open} showSecondary={showLinks} showStatic={showStatic} followActivity={follow} centerOn={centerOn} fitNonce={fitNonce} />
+                <NetworkMap graph={graph} selected={assetParam} onOpen={open} showSecondary={showLinks} showStatic={showStatic} showNotFound={showNotFound} followActivity={follow} centerOn={centerOn} fitNonce={fitNonce} />
               </Suspense>
             </ErrorBoundary>
           )}
@@ -257,7 +265,7 @@ export function NetworkTab({ runId, runStatus, options }: NetworkTabProps) {
           {surfaceNode && services.length === 1 && <span className="mono text-[13px] text-slate">{assetTitle(surfaceNode)}</span>}
           {surfaceNode && <button type="button" className="ml-auto text-[13px] text-accent hover:underline" onClick={() => open(surfaceNode.id)}>Open details</button>}
         </div>
-        {surfaceNode ? <SurfacePanel service={surfaceNode} /> : <p className="text-[13px] text-slate">No service has been identified yet.</p>}
+        {surfaceNode ? <SurfacePanel service={surfaceNode} notFound={surfaceNotFound} /> : <p className="text-[13px] text-slate">No service has been identified yet.</p>}
       </section>
 
       {selectedNode && <AssetDrawer runId={runId} asset={selectedNode} onClose={() => setAssetParam(null)} />}
