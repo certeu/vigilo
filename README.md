@@ -46,6 +46,7 @@ fix works.*
 - [What you get: the security report](#what-you-get-the-security-report)
 - [Two modes](#two-modes)
 - [White-box: review, prove, patch](#white-box-review-prove-patch)
+- [Headless white-box mode](docs/headless.md)
 - [Grey-box: autonomous assessment of a running application](#grey-box-autonomous-assessment-of-a-running-application)
 - [Assessment options and checks](docs/assessment-options.md)
 - [Safe by design](#safe-by-design)
@@ -108,6 +109,12 @@ Agents coordinate through an append-only **findings ledger**, not by talking to 
 other. Presets: `vuln` (findings), `vuln_patch` (+ patches), `full` (+ supply-chain and
 integrity). Fix branches can be pushed to GitLab as merge requests; the token never
 reaches the agent.
+
+**Headless.** `python -m src.headless --source DIR --output DIR` runs the same white-box
+pipeline without the UI, API or database (a private Temporal dev server runs inside) and
+writes a machine-readable `result.json`. It can run with no network, reaching the model
+only through a Unix socket served by the caller, so other services can use Vigilo as a
+scan engine. See [`docs/headless.md`](docs/headless.md).
 
 ![A finished white-box run: trace, evidence log and report](docs/images/run-in-progress.png)
 

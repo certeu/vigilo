@@ -33,6 +33,24 @@ RUN curl -sL https://github.com/urbanadventurer/WhatWeb/archive/refs/tags/v0.6.3
     echo 'cd /opt/whatweb && exec ./whatweb "$@"' >> /usr/local/bin/whatweb && \
     chmod +x /usr/local/bin/whatweb
 
+# Temporal CLI for headless mode (src/headless.py): it runs a private, loopback-only
+# development server for one assessment, so a headless run needs no Temporal
+# deployment and no network. Pinned release, verified against its published digest.
+ARG TEMPORAL_CLI_VERSION=1.5.0
+ARG TEMPORAL_CLI_SHA256_AMD64=0e847562a59ac7cbed38893bfd21944da4f2ff1213339963c79edf3685cc0c55
+ARG TEMPORAL_CLI_SHA256_ARM64=6533d3399f3620ebb5356514e2e85865785e7fd16294df516000e2e7c56cd8a6
+ARG TARGETARCH=amd64
+RUN case "$TARGETARCH" in \
+      amd64) sha="$TEMPORAL_CLI_SHA256_AMD64" ;; \
+      arm64) sha="$TEMPORAL_CLI_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL -o /tmp/temporal.tgz \
+      "https://github.com/temporalio/cli/releases/download/v${TEMPORAL_CLI_VERSION}/temporal_cli_${TEMPORAL_CLI_VERSION}_linux_${TARGETARCH}.tar.gz" && \
+    echo "$sha  /tmp/temporal.tgz" | sha256sum -c - && \
+    tar -xzf /tmp/temporal.tgz -C /usr/local/bin temporal && \
+    rm /tmp/temporal.tgz
+
 # Python dependencies into an isolated venv
 WORKDIR /app
 COPY pyproject.toml .
@@ -83,6 +101,8 @@ RUN mkdir -p /tmp/.claude/skills /tmp/.codex/skills && \
 
 # Copy Go binaries from builder
 COPY --from=builder /go/bin/subfinder /usr/local/bin/
+COPY --from=builder /usr/local/bin/temporal /usr/local/bin/temporal
+ENV VIGILO_TEMPORAL_CLI=/usr/local/bin/temporal
 
 # Copy WhatWeb from builder
 COPY --from=builder /opt/whatweb /opt/whatweb
