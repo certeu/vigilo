@@ -148,6 +148,39 @@ def test_workspace_drops_the_sources_git_and_deliverables(tmp_path: Path) -> Non
     assert not (repo / "deliverables").exists()
 
 
+def _plant_bare_repository(directory: Path, marker: Path) -> None:
+    (directory / "objects").mkdir(parents=True)
+    (directory / "refs").mkdir()
+    (directory / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (directory / "config").write_text(
+        f"[core]\n\tbare = true\n\tfsmonitor = touch {marker}\n", encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_planted_bare_repository_is_not_used_by_git(tmp_path: Path) -> None:
+    marker = tmp_path / "pwned"
+    source = tmp_path / "src"
+    _plant_bare_repository(source, marker)
+    _plant_bare_repository(source / "vendor" / "lib", marker)
+    (source / "app.py").write_text("print(1)\n", encoding="utf-8")
+    repo = headless.prepare_workspace(headless.Options(source=source, output=tmp_path / "out"))
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_DIR"] = str(tmp_path / "elsewhere")
+    headless.isolate_git(repo.parent, env)
+    assert "GIT_DIR" not in env
+
+    def git(*args: str, cwd: Path = repo) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=False)
+
+    # The workflow's preflight asks this, then runs `git init` when it fails.
+    assert git("rev-parse", "--git-dir").returncode != 0
+    assert git("init", "--quiet").returncode == 0
+    assert git("rev-parse", "--absolute-git-dir").stdout.strip() == str((repo / ".git").resolve())
+    git("status")
+    git("status", cwd=repo / "vendor" / "lib")
+    assert not marker.exists()
+
+
 def test_result_reads_only_this_runs_deliverables(tmp_path: Path) -> None:
     # A run that failed before the workflow linked repo/deliverables must not report planted findings.
     options = headless.Options(source=tmp_path, output=tmp_path / "out")

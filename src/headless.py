@@ -40,7 +40,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -289,6 +289,23 @@ def prepare_workspace(options: Options) -> Path:
 
     shutil.copytree(options.source, repo, symlinks=True, ignore=ignore)
     return repo
+
+
+def isolate_git(work: Path, env: MutableMapping[str, str]) -> None:
+    """Keep every git command of the run (preflight, checkpoints, agents) on the repository the workflow creates.
+
+    The copy is untrusted. Git discovery would otherwise accept a planted bare-repository layout (``HEAD``,
+    ``objects/``, ``refs/``, ``config``): the workflow would skip its ``git init`` and that config (e.g.
+    ``core.fsmonitor``) would run commands. ``safe.bareRepository=explicit`` refuses such repositories at any depth;
+    the ceiling stops discovery from leaving the work folder.
+    """
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        env.pop(name, None)
+    env["GIT_CEILING_DIRECTORIES"] = os.path.realpath(work)
+    count = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
+    env[f"GIT_CONFIG_KEY_{count}"] = "safe.bareRepository"
+    env[f"GIT_CONFIG_VALUE_{count}"] = "explicit"
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
 
 
 def run_deliverables(options: Options) -> Path:
@@ -734,6 +751,7 @@ async def run(options: Options, *, activities: Sequence[Any] | None = None) -> d
     forwarder: SocketForwarder | None = None
     try:
         repo = prepare_workspace(options)
+        isolate_git(repo.parent, os.environ)
         prepare_agent_home(options.executor)
         if options.model_socket is not None:
             forwarder = SocketForwarder(options.model_socket)
