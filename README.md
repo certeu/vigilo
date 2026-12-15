@@ -46,7 +46,7 @@ fix works.*
 - [What you get: the security report](#what-you-get-the-security-report)
 - [Two modes](#two-modes)
 - [White-box: review, prove, patch](#white-box-review-prove-patch)
-- [Headless white-box mode](docs/headless.md)
+- [Headless CLI: white-box without the UI](#headless-cli-white-box-without-the-ui)
 - [Grey-box: autonomous assessment of a running application](#grey-box-autonomous-assessment-of-a-running-application)
 - [Assessment options and checks](docs/assessment-options.md)
 - [Safe by design](#safe-by-design)
@@ -114,7 +114,7 @@ reaches the agent.
 pipeline without the UI, API or database (a private Temporal dev server runs inside) and
 writes a machine-readable `result.json`. It can run with no network, reaching the model
 only through a Unix socket served by the caller, so other services can use Vigilo as a
-scan engine. See [`docs/headless.md`](docs/headless.md).
+scan engine. See [Headless CLI](#headless-cli-white-box-without-the-ui).
 
 ![A finished white-box run: trace, evidence log and report](docs/images/run-in-progress.png)
 
@@ -342,6 +342,84 @@ All options: [`docs/deployment.md`](docs/deployment.md). Every setting:
   `down -v` (this erases all data).
 
 </details>
+
+---
+
+## Headless CLI: white-box without the UI
+
+`python -m src.headless` reviews one source tree from the command line and writes the
+results to a folder. It runs the same white-box pipeline as the platform (survey,
+investigate, prove, critique) but needs no web UI, API, database or Temporal deployment:
+a private Temporal dev server starts inside the run and stops with it. Patch generation is
+off. Use it in CI, in scripts, or to run Vigilo as the scan engine of another service.
+
+The agents run commands on a copy of the source and may execute it to prove findings, so
+review untrusted code in a container, as below.
+
+### With Docker
+
+The image contains everything the run needs: the agent CLIs and the Temporal CLI.
+
+```bash
+docker build -t vigilo:local .
+mkdir -p results
+
+docker run --rm \
+  -e VIGILO_HOST_UID="$(id -u)" -e VIGILO_HOST_GID="$(id -g)" \
+  -e VIGILO_EXECUTOR=codex \
+  -e CODEX_BASE_URL=https://llm-gateway.example/v1 -e CODEX_API_KEY="$KEY" \
+  -e CODEX_SMALL_MODEL=<model> -e CODEX_MEDIUM_MODEL=<model> -e CODEX_LARGE_MODEL=<model> \
+  -v "$PWD/path/to/repo:/source:ro" -v "$PWD/results:/output" \
+  vigilo:local python3 -m src.headless --source /source --output /output --preset vuln
+```
+
+- **Model settings:** the same as the platform's ([Model backends](#model-backends)). For
+  Claude use `VIGILO_EXECUTOR=claude` with `ANTHROPIC_API_KEY`. For a LiteLLM gateway with
+  OpenCode use `VIGILO_EXECUTOR=opencode` with `LITELLM_BASE_URL` and `LITELLM_API_KEY`.
+- **Output ownership:** `VIGILO_HOST_UID` and `VIGILO_HOST_GID` make the run user own
+  `results/`.
+- **Locked-down run:** keep the key out of the container entirely and run it with
+  `--network none`. Pass `--model-socket` and serve the model on a Unix socket from
+  outside the container; that service holds the key. See
+  [`docs/headless.md`](docs/headless.md#in-a-container).
+
+### From a checkout
+
+You need `uv`, the agent CLI on `PATH` (for example `npm i -g @openai/codex`) with its usual
+model settings, and the [Temporal CLI](https://github.com/temporalio/cli/releases):
+
+```bash
+VIGILO_EXECUTOR=codex VIGILO_TEMPORAL_CLI=/path/to/temporal \
+  uv run --frozen --all-extras python -m src.headless --source path/to/repo --output results
+```
+
+### Options and results
+
+| Option | Meaning |
+| --- | --- |
+| `--source DIR` | The repository to review. It is only read; the agents work on a copy. |
+| `--output DIR` | Where `result.json`, `progress.json` and the run's working files go. |
+| `--preset vuln\|full` | `vuln` reports code findings (default). `full` adds supply-chain and integrity checks. |
+| `--deadline EPOCH`, `--stop-margin SECONDS` | Stop in time: `--stop-margin` seconds before the Unix time `--deadline`, Vigilo stops and reports what it has as `partial`. |
+| `--model-socket PATH` | Reach the model through a Unix socket instead of the network. |
+| `--pipeline-config JSON` | Overrides of the pipeline settings, e.g. `'{"max_concurrent_pipelines": 2}'`. |
+| `--run-id ID`, `--temporal-cli PATH` | A fixed run ID; the Temporal CLI if it is not `$VIGILO_TEMPORAL_CLI`. |
+
+`results/progress.json` shows the current stage while the run goes on.
+`results/result.json` (schema `vigilo.headless.result/v1`) is the outcome. It holds:
+- `completed`, `partial` or `failed`;
+- the reviewed findings with severity, location, CWE, attack path, evidence, the critic's
+  review and the prover's harness script;
+- the excluded findings, with the reason;
+- coverage and token usage.
+
+```bash
+jq '.status, (.findings[] | {id, severity, title, file, line, status_label})' results/result.json
+```
+
+The exit status is `0` when the run completed or stopped as partial, `1` when it failed,
+and `2` for an invalid invocation. Every field is described in
+[`docs/headless.md`](docs/headless.md).
 
 ---
 

@@ -13,7 +13,7 @@ python -m src.headless --source /input --output /output \
 
 | Option | Meaning |
 | --- | --- |
-| `--source` | Repository to review. Only read. It is copied into `<output>/work/repo`, keeping symlinks as links, and the agents work on that copy. |
+| `--source` | Repository to review. Only read. It is copied into `<output>/work/repo`, keeping symlinks as links, and the agents work on that copy. Its `.git` folders and its top-level `deliverables` are not copied: the run starts a fresh repository and reads results only from its own output. |
 | `--output` | Writable directory for `result.json`, `progress.json` and the run's working files. |
 | `--preset` | `vuln` (code findings) or `full` (also supply-chain and integrity). Patch generation is always off. |
 | `--deadline`, `--stop-margin` | Unix time at which the caller stops waiting. Vigilo cancels the workflow `--stop-margin` seconds before it and reports what the ledger holds as `partial`. |

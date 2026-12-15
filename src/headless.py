@@ -269,13 +269,31 @@ class RunState:
 
 
 def prepare_workspace(options: Options) -> Path:
-    """Copy the source into ``<output>/work/repo``; links are copied as links, never followed."""
+    """Copy the source into ``<output>/work/repo``; links are copied as links, never followed.
+
+    The source is untrusted. Its ``.git`` folders are not copied: their config and hooks would run with the git
+    commands the run executes (the workflow initialises a fresh repository). Its top-level ``deliverables``
+    is not copied either: results are only read from this run's own output folder.
+    """
     work = options.output / "work"
     if work.exists():
         raise UsageError(f"{work} already exists; use an empty --output")
     repo = work / "repo"
-    shutil.copytree(options.source, repo, symlinks=True)
+    top = os.path.realpath(options.source)
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        skipped = {name for name in names if name == ".git"}
+        if os.path.realpath(directory) == top and "deliverables" in names:
+            skipped.add("deliverables")
+        return skipped
+
+    shutil.copytree(options.source, repo, symlinks=True, ignore=ignore)
     return repo
+
+
+def run_deliverables(options: Options) -> Path:
+    """Where the workflow writes this run's deliverables (``repo/deliverables`` links here)."""
+    return options.output / "work" / "run" / "deliverables"
 
 
 def workflow_input(options: Options, repo: Path) -> dict[str, Any]:
@@ -419,7 +437,7 @@ def usage_from(snapshot: dict[str, Any]) -> dict[str, Any]:
     return totals
 
 
-def build_result(options: Options, repo: Path, state: RunState) -> dict[str, Any]:
+def build_result(options: Options, state: RunState) -> dict[str, Any]:
     """Fold the run's deliverables into the result document.
 
     Uses findings_index.json when the review stage wrote it, else folds the ledger
@@ -429,7 +447,7 @@ def build_result(options: Options, repo: Path, state: RunState) -> dict[str, Any
     """
     from src.pipeline.ledger import Ledger, build_findings_index, coverage_summary
 
-    deliverables = repo / "deliverables"
+    deliverables = run_deliverables(options)
     index = _load_json(deliverables / "findings_index.json")
     if not isinstance(index, dict):
         index = build_findings_index(Ledger(deliverables)) if deliverables.is_dir() else {"by_type": {}}
@@ -731,7 +749,7 @@ async def run(options: Options, *, activities: Sequence[Any] | None = None) -> d
     finally:
         if forwarder is not None:
             await forwarder.close()
-    result = build_result(options, repo, state)
+    result = build_result(options, state)
     write_json(options.output / RESULT_FILE, result)
     return result
 

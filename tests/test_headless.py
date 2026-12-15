@@ -132,6 +132,37 @@ class TestFoldFindings:
         assert findings == [] and excluded == []
 
 
+def test_workspace_drops_the_sources_git_and_deliverables(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    (source / ".git" / "hooks").mkdir(parents=True)
+    (source / ".git" / "config").write_text("[core]\n\tfsmonitor = touch /tmp/pwned\n", encoding="utf-8")
+    (source / "vendor" / "lib" / ".git").mkdir(parents=True)
+    (source / "deliverables").mkdir()
+    (source / "deliverables" / "findings_index.json").write_text('{"by_type": {}}', encoding="utf-8")
+    (source / "docs" / "deliverables").mkdir(parents=True)
+    (source / "app.py").write_text("print(1)\n", encoding="utf-8")
+    options = headless.Options(source=source, output=tmp_path / "out")
+    repo = headless.prepare_workspace(options)
+    assert (repo / "app.py").is_file() and (repo / "docs" / "deliverables").is_dir()
+    assert not (repo / ".git").exists() and not (repo / "vendor" / "lib" / ".git").exists()
+    assert not (repo / "deliverables").exists()
+
+
+def test_result_reads_only_this_runs_deliverables(tmp_path: Path) -> None:
+    # A run that failed before the workflow linked repo/deliverables must not report planted findings.
+    options = headless.Options(source=tmp_path, output=tmp_path / "out")
+    planted = options.output / "work" / "repo" / "deliverables"
+    planted.mkdir(parents=True)
+    (planted / "findings_index.json").write_text(json.dumps(_index(_entry("VG-666"))), encoding="utf-8")
+    result = headless.build_result(options, headless.RunState(status="failed", reason="setup_failed"))
+    assert result["findings"] == []
+    run = headless.run_deliverables(options)
+    run.mkdir(parents=True)
+    (run / "findings_index.json").write_text(json.dumps(_index(_entry("VG-001"))), encoding="utf-8")
+    result = headless.build_result(options, headless.RunState(status="completed"))
+    assert [finding["id"] for finding in result["findings"]] == ["VG-001"]
+
+
 def test_usage_sums_agent_metrics() -> None:
     usage = headless.usage_from({"completed_agents": ["a", "b"], "agent_metrics": {
         "a": {"num_turns": 2, "input_tokens": 10, "output_tokens": 3, "cost_usd": 0.5},
