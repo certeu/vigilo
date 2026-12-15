@@ -22,6 +22,27 @@ def _make_zip(path, files: dict[str, str]):
             zf.writestr(name, content)
 
 
+_GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def _git(repo, *args) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, env=_GIT_ENV,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _repo_with_history(path):
+    """A repo whose first commit holds a secret that the second commit removes."""
+    path.mkdir(parents=True)
+    _git(path, "init", "-q")
+    (path / "settings.env").write_text("API_KEY=hunter2\n")
+    _git(path, "add", ".")
+    _git(path, "commit", "-qm", "add settings")
+    (path / "settings.env").write_text("API_KEY=\n")
+    _git(path, "commit", "-qam", "remove key")
+    return path
+
+
 class TestExtractArchive:
     def test_extract_zip(self, tmp_path):
         archive = tmp_path / "src.zip"
@@ -76,6 +97,18 @@ class TestCloneUrl:
         url = build_clone_url("https://gitlab.internal/group/proj.git", "glpat-secret")
         assert url == "https://oauth2:glpat-secret@gitlab.internal/group/proj.git"
 
+    def test_token_special_characters_are_escaped(self):
+        # Unescaped, '/' ends the authority and git reads the rest as host:port.
+        url = build_clone_url("https://gl.example/a/b.git", "ab/c:d@e#f?g")
+        assert url == "https://oauth2:ab%2Fc%3Ad%40e%23f%3Fg@gl.example/a/b.git"
+        from urllib.parse import unquote, urlparse
+        p = urlparse(url)
+        assert (p.hostname, p.port, unquote(p.password)) == ("gl.example", None, "ab/c:d@e#f?g")
+
+    def test_url_pasted_as_token_is_refused(self):
+        with pytest.raises(ValueError, match="looks like a URL"):
+            build_clone_url("https://gl.example/a/b.git", "https://gl.example/a/b.git")
+
     def test_preserves_port_and_path(self):
         url = build_clone_url("https://gl.example:8443/a/b.git", "tok")
         assert url == "https://oauth2:tok@gl.example:8443/a/b.git"
@@ -96,6 +129,15 @@ class TestCloneRepo:
         dest = tmp_path / "clone"
         clone_repo(f"file://{origin}", str(dest))
         assert (dest / "README.md").read_text() == "hello"
+
+    def test_clone_keeps_full_history(self, tmp_path):
+        # Secrets removed in a later commit must still be findable: no shallow clone.
+        origin = _repo_with_history(tmp_path / "origin")
+        dest = tmp_path / "clone"
+        clone_repo(f"file://{origin}", str(dest))
+        assert _git(dest, "rev-parse", "--is-shallow-repository") == "false"
+        assert _git(dest, "rev-list", "--count", "HEAD") == "2"
+        assert "API_KEY=hunter2" in _git(dest, "log", "-p", "--all")
 
     def test_clone_failure_scrubs_url(self, tmp_path):
         def fake_runner(cmd, capture_output, text, env=None):
@@ -118,6 +160,38 @@ class TestPrepareRepo:
         prepare_repo(source_type="upload", repo_dir=str(repo_dir),
                      upload_path=str(archive))
         assert (repo_dir / "main.py").exists()
+
+    def test_prepare_upload_keeps_git_history(self, tmp_path):
+        # A zip of a working copy (with .git, inside a wrapper dir) keeps its history.
+        origin = _repo_with_history(tmp_path / "proj")
+        archive = tmp_path / "s.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for root, _dirs, files in os.walk(origin):
+                for f in files:
+                    full = os.path.join(root, f)
+                    zf.write(full, os.path.relpath(full, tmp_path))
+        repo_dir = tmp_path / "run" / "repo"
+        prepare_repo(source_type="upload", repo_dir=str(repo_dir), upload_path=str(archive))
+        assert _git(repo_dir, "rev-list", "--count", "HEAD") == "2"
+        assert "API_KEY=hunter2" in _git(repo_dir, "log", "-p")
+
+    def test_upload_repository_with_nothing_uploaded(self, tmp_path):
+        """No archive and no folder: a clear message, not 'not a .zip archive'."""
+        from src.webapi.ingestion import upload_source_path
+        assert upload_source_path(str(tmp_path), "f12423fe") is None
+        with pytest.raises(ValueError, match="no uploaded source code"):
+            prepare_repo(source_type="upload", repo_dir=str(tmp_path / "repo"),
+                         upload_path=None)
+        with pytest.raises(ValueError, match="no uploaded source code"):
+            prepare_repo(source_type="upload", repo_dir=str(tmp_path / "repo"),
+                         upload_path=str(tmp_path / "f12423fe"))
+
+    def test_upload_source_path_prefers_the_archive(self, tmp_path):
+        from src.webapi.ingestion import upload_source_path
+        (tmp_path / "r1").mkdir()
+        assert upload_source_path(str(tmp_path), "r1") == str(tmp_path / "r1")
+        _make_zip(tmp_path / "r1.zip", {"a.py": "x"})
+        assert upload_source_path(str(tmp_path), "r1") == str(tmp_path / "r1.zip")
 
     def test_marker_has_no_token(self, tmp_path):
         repo_dir = tmp_path / "repo"

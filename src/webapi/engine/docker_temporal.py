@@ -81,10 +81,8 @@ class DockerTemporalEngine:
         if repo.source_type == "gitlab" and repo.default_credential_id:
             token = await self._resolve_token(repo.default_credential_id, repo)
         if repo.source_type == "upload":
-            from src.webapi.ingestion import upload_archive_path, upload_tree_dir
-            archive = upload_archive_path(settings.uploads_dir, str(repo.id))
-            tree = upload_tree_dir(settings.uploads_dir, str(repo.id))
-            upload_path = archive if os.path.isfile(archive) else tree
+            from src.webapi.ingestion import upload_source_path
+            upload_path = upload_source_path(settings.uploads_dir, str(repo.id))
         run.status = RUN_PREPARING
         prepare_repo(
             source_type=repo.source_type, repo_dir=repo_dir,

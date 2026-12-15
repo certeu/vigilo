@@ -19,6 +19,8 @@ export interface NetworkMapProps {
   showSecondary: boolean;
   /** Expand the static-asset groups (default: one collapsed group per prefix). */
   showStatic?: boolean;
+  /** Expand the not-found groups (default: one collapsed group per service). */
+  showNotFound?: boolean;
   followActivity: boolean;
   /** Ask the map to centre on an asset (deep link, table row). `nonce` re-triggers the same id. */
   centerOn: { id: string; nonce: number } | null;
@@ -58,7 +60,7 @@ export default function NetworkMap(props: NetworkMapProps) {
   );
 }
 
-function NetworkMapInner({ graph, selected, onOpen, showSecondary, showStatic = false, followActivity, centerOn, fitNonce, className }: NetworkMapProps) {
+function NetworkMapInner({ graph, selected, onOpen, showSecondary, showStatic = false, showNotFound = false, followActivity, centerOn, fitNonce, className }: NetworkMapProps) {
   const rf = useReactFlow();
   const reduced = usePrefersReducedMotion();
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -67,8 +69,8 @@ function NetworkMapInner({ graph, selected, onOpen, showSecondary, showStatic = 
   const reveal = useMemo(() => (selected ? new Set([selected]) : undefined), [selected]);
 
   const view = useMemo(
-    () => deriveNetworkView(graph, { showSecondary, showStatic, clusterOverrides, expandedParams, showDefenses: true, reveal }),
-    [graph, showSecondary, showStatic, clusterOverrides, expandedParams, reveal],
+    () => deriveNetworkView(graph, { showSecondary, showStatic, showNotFound, clusterOverrides, expandedParams, showDefenses: true, reveal }),
+    [graph, showSecondary, showStatic, showNotFound, clusterOverrides, expandedParams, reveal],
   );
   useEffect(() => {
     setClusterOverrides((m) => {
@@ -76,6 +78,12 @@ function NetworkMapInner({ graph, selected, onOpen, showSecondary, showStatic = 
       return n.size === m.size ? m : n;
     });
   }, [showStatic]);
+  useEffect(() => {
+    setClusterOverrides((m) => {
+      const n = new Map([...m].filter(([k]) => !k.endsWith("|notfound")));
+      return n.size === m.size ? m : n;
+    });
+  }, [showNotFound]);
   const layout = useMemo(() => layoutNetwork(view), [view]);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;

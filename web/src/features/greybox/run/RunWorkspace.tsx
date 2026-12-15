@@ -84,9 +84,9 @@ const CONNECTION: Record<RunConnection, { label: string; dot: string }> = {
   finished: { label: "Run finished", dot: "bg-slate/50" },
 };
 
-function Stat({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
+function Stat({ label, children, sub, title }: { label: string; children: ReactNode; sub?: ReactNode; title?: string }) {
   return (
-    <div className="min-w-0 sm:min-w-[6.5rem] sm:px-3 sm:py-1.5 sm:first:pl-0">
+    <div className="min-w-0 sm:min-w-[6.5rem] sm:px-3 sm:py-1.5 sm:first:pl-0" title={title}>
       <dt className="text-[11px] uppercase tracking-wide text-slate">{label}</dt>
       <dd className="font-display text-base font-semibold tabular-nums">
         {children}
@@ -105,7 +105,7 @@ function CountsStrip({ run }: { run: RunRead }) {
   return (
     <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:flex sm:flex-wrap sm:gap-0 sm:divide-x sm:divide-line" aria-label="Run counters">
       {isNum(c.assets) && <Stat label="Assets">{c.assets.toLocaleString()}</Stat>}
-      {isNum(c.endpoints) && <Stat label="Endpoints">{c.endpoints.toLocaleString()}</Stat>}
+      {isNum(c.endpoints) && <Stat label="Endpoints" title="Every endpoint asset of the run, including static assets and paths that only answered 404/410. The Network tab counts those apart.">{c.endpoints.toLocaleString()}</Stat>}
       {run.findings && (
         <Stat label="Findings" sub={`verified · ${run.findings.candidate} candidate`}>
           {run.findings.verified}

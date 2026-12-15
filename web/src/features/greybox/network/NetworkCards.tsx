@@ -173,7 +173,8 @@ function EndpointCard({ d }: { d: NetCardData }) {
 function ClusterCard({ d }: { d: NetCardData }) {
   const c = d.v.cluster!;
   const stat = !!c.isStatic;
-  const worst = stat ? { border: "border-dashed border-slate/50" } : c.findings > 0 ? VISUAL_STYLE.finding : c.tested === c.total ? VISUAL_STYLE.tested : VISUAL_STYLE.in_scope;
+  const nf = !!c.notFound;
+  const worst = stat || nf ? { border: "border-dashed border-slate/50" } : c.findings > 0 ? VISUAL_STYLE.finding : c.tested === c.total ? VISUAL_STYLE.tested : VISUAL_STYLE.in_scope;
   return (
     <div
       className={`nm-card relative rounded-md border bg-canvas text-left shadow-card ${worst.border} ${d.selected ? "ring-2 ring-accent ring-offset-2" : ""} ${d.dim ? "!opacity-35" : ""}`}
@@ -186,12 +187,17 @@ function ClusterCard({ d }: { d: NetCardData }) {
         type="button"
         className="absolute inset-0 z-0 flex items-center gap-2 rounded-[inherit] px-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         aria-expanded={c.expanded}
-        aria-label={stat ? `Static assets ${groupLabel(c.prefix, c.total, c.bytes ?? null)}. ${c.expanded ? "Collapse" : "Expand"}.` : `Group ${c.prefix}, ${c.total} endpoints, ${c.tested} tested, ${c.findings} with findings. ${c.expanded ? "Collapse" : "Expand"}.`}
+        aria-label={nf ? `Not found: ${c.total} path${c.total === 1 ? "" : "s"} that only answered 404 or 410. ${c.expanded ? "Collapse" : "Expand"}.` : stat ? `Static assets ${groupLabel(c.prefix, c.total, c.bytes ?? null)}. ${c.expanded ? "Collapse" : "Expand"}.` : `Group ${c.prefix}, ${c.total} endpoints, ${c.tested} tested, ${c.findings} with findings. ${c.expanded ? "Collapse" : "Expand"}.`}
         onClick={() => d.onToggleCluster(d.v.id, !c.expanded)}
       >
         {c.expanded ? <ChevronDownIcon className="h-4 w-4 shrink-0 text-slate" aria-hidden="true" /> : <ChevronRightIcon className="h-4 w-4 shrink-0 text-slate" aria-hidden="true" />}
         <span className="min-w-0">
-          {stat ? (
+          {nf ? (
+            <>
+              <span className="block truncate text-[12.5px] font-semibold text-slate">Not found (404/410)</span>
+              <span className="block text-[12px] tabular-nums text-slate">{c.total} probed path{c.total === 1 ? "" : "s"} · nothing served</span>
+            </>
+          ) : stat ? (
             <>
               <span className="mono block truncate text-[12.5px] font-semibold text-slate" title={groupLabel(c.prefix, c.total, c.bytes ?? null)}>{c.prefix === "/" ? "root files" : c.prefix}</span>
               <span className="block text-[12px] tabular-nums text-slate">{c.total} file{c.total === 1 ? "" : "s"}{c.bytes ? ` · ${formatBytes(c.bytes)}` : ""} · static</span>

@@ -103,3 +103,39 @@ def test_validate_access_passes_pinned_env_to_git(monkeypatch):
         return types.SimpleNamespace(returncode=0, stdout="a\trefs/heads/m\n", stderr="")
     assert ingestion.validate_gitlab_access("https://gl.example/x.git", None, runner) == 1
     assert seen["GIT_CONFIG_COUNT"] == "2"
+
+
+def _git_cfg(env):
+    return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+            for i in range(int(env["GIT_CONFIG_COUNT"]))}
+
+
+def test_git_ca_bundle_adds_internal_ca_to_system_cas(monkeypatch, tmp_path):
+    monkeypatch.setattr(ingestion, "_getaddrinfo", _dns({"gl.example": ["93.184.216.34"]}))
+    system = tmp_path / "system.pem"
+    system.write_text("SYSTEM-CAS")
+    internal = tmp_path / "internal.pem"
+    internal.write_text("INTERNAL-CA\n")
+    monkeypatch.setattr(ingestion, "_system_ca_file", lambda: str(system))
+    monkeypatch.setattr(ingestion.tempfile, "tempdir", str(tmp_path / "out"))
+    (tmp_path / "out").mkdir()
+    assert "http.sslCAInfo" not in _git_cfg(ingestion.guarded_git_env("https://gl.example/x.git"))
+    _set(monkeypatch, git_ca_bundle=str(internal))
+    bundle = _git_cfg(ingestion.guarded_git_env("https://gl.example/x.git"))["http.sslCAInfo"]
+    with open(bundle) as fh:
+        assert fh.read() == "SYSTEM-CAS\nINTERNAL-CA\n"     # public CAs still trusted
+    _set(monkeypatch, git_ca_bundle=str(tmp_path / "missing.pem"))
+    with pytest.raises(ValueError, match="does not exist"):
+        ingestion.guarded_git_env("https://gl.example/x.git")
+
+
+def test_git_no_proxy_only_for_listed_hosts(monkeypatch):
+    monkeypatch.setattr(ingestion, "_getaddrinfo", _dns({
+        "forge.corp": ["10.1.1.1"], "gl.example": ["93.184.216.34"]}))
+    _set(monkeypatch, gitlab_allowed_hosts="forge.corp", git_no_proxy_hosts=" Forge.corp ")
+    assert _git_cfg(ingestion.guarded_git_env("https://forge.corp/x.git"))["http.proxy"] == ""
+    assert "http.proxy" not in _git_cfg(ingestion.guarded_git_env("https://gl.example/x.git"))
+    # Bypassing the proxy never bypasses the guard: an unlisted private host is refused.
+    _set(monkeypatch, git_no_proxy_hosts="forge.corp", gitlab_allowed_hosts="")
+    with pytest.raises(ValueError, match="not allowed"):
+        ingestion.guarded_git_env("https://forge.corp/x.git")

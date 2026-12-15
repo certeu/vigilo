@@ -13,19 +13,13 @@ from src.greybox_web.models import (
     GreyboxGraphEdge,
     GreyboxGraphNode,
 )
-from tests.greybox_web.conftest import h, other_user_token, start_run
+from tests.greybox_web.conftest import h, other_user_token
 
 
 @pytest.fixture
-async def done_run(client, user_token, live_target, session_maker):
-    from tests.greybox_web.conftest import run_worker_once
-    r = await start_run(client, user_token, live_target["id"])
-    assert r.status_code == 201, r.text
-    await run_worker_once(session_maker)
-    run = (await client.get(f"/greybox/runs/{r.json()['id']}",
-                            headers=h(user_token))).json()
-    assert run["status"] == "succeeded"
-    return run
+def done_run(standard_run):
+    """The standard run (recorded once per session, see conftest)."""
+    return standard_run["run"]
 
 
 async def _get(client, token, run_id, path, **params):

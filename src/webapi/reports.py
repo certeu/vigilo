@@ -7,6 +7,7 @@ full pipeline internals.
 """
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
 import os
@@ -32,6 +33,12 @@ ARTIFACT_PATHS: dict[str, str] = {
 PATCHES_KIND = "patches"
 PATCHES_ZIP_NAME = "patches.zip"
 BUNDLE_KIND = "bundle"
+PROOF_SCRIPTS_KIND = "proof_scripts"
+PROOF_SCRIPTS_ZIP_NAME = "proof-scripts.zip"
+# Self-contained HTML report, rendered on demand from the findings (see report_html).
+REPORT_HTML_KIND = "report_html"
+# The package for code owners: the HTML report + patches + proof scripts + raw reports.
+REPORT_PACKAGE_KIND = "report_package"
 BUNDLE_MAX_BYTES = 200 * 1024 * 1024
 
 log = logging.getLogger(__name__)
@@ -85,9 +92,36 @@ def available_artifacts(data_dir: str, session_id: str) -> list[str]:
             found.append(kind)
     if patch_names(data_dir, session_id):
         found.append(PATCHES_KIND)
+    if has_findings_index(data_dir, session_id):
+        found.extend((REPORT_HTML_KIND, REPORT_PACKAGE_KIND))
+    if proof_script_entries(data_dir, session_id):
+        found.append(PROOF_SCRIPTS_KIND)
     if bundle_entries(data_dir, session_id):
         found.append(BUNDLE_KIND)
     return found
+
+
+FINDINGS_INDEX_MAX_BYTES = 16 * 1024 * 1024
+
+
+def has_findings_index(data_dir: str, session_id: str) -> bool:
+    """Whether the run has a findings index the report can be built from (valid JSON
+    with its ``by_type`` table): the HTML report and the package are offered only
+    then, instead of failing with "not found" when clicked."""
+    raw = read_deliverable(data_dir, session_id, "findings_index.json", max_bytes=FINDINGS_INDEX_MAX_BYTES + 1)
+    if raw is None or len(raw) > FINDINGS_INDEX_MAX_BYTES:
+        return False
+    try:
+        doc = json.loads(raw.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):   # malformed, or nested too deep to parse
+        return False
+    return isinstance(doc, dict) and isinstance(doc.get("by_type"), dict)
+
+
+def zip_entry(*parts: str) -> str:
+    """A zip entry name from path components, with backslashes replaced: some Windows
+    extractors treat them as separators, which could write outside the target folder."""
+    return "/".join(p.replace("\\", "_") for p in parts)
 
 
 def bundle_entries(data_dir: str, session_id: str) -> list[tuple[str, ...]]:
@@ -120,7 +154,40 @@ def build_bundle_zip(data_dir: str, session_id: str) -> BinaryIO | None:
                             session_id, BUNDLE_MAX_BYTES, "/".join(rel))
                 break
             total += len(data)
-            zf.writestr("deliverables/" + "/".join(rel), data)
+            zf.writestr(zip_entry("deliverables", *rel), data)
+    tmp.seek(0)
+    return tmp
+
+
+def proof_script_entries(data_dir: str, session_id: str) -> list[tuple[str, ...]]:
+    """Regular files under ``deliverables/harnesses/`` (the proof scripts the agents
+    wrote and their helper files), dotfiles excluded."""
+    return [
+        p for p in safefs.walk_regular(data_dir, *_deliverable_parts(session_id, "harnesses"))
+        if not any(c.startswith(".") or c == "__pycache__" for c in p) and not p[-1].endswith(".pyc")
+    ]
+
+
+def build_proof_scripts_zip(data_dir: str, session_id: str) -> BinaryIO | None:
+    """Zip of the proof scripts under a top ``proof-scripts/`` folder, or None when
+    there are none. Size-capped like the bundle."""
+    entries = proof_script_entries(data_dir, session_id)
+    if not entries:
+        return None
+    tmp = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
+    total = 0
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in entries:
+            fh = open_deliverable(data_dir, session_id, "harnesses", *rel)
+            if fh is None:
+                continue
+            with fh:
+                remaining = BUNDLE_MAX_BYTES - total
+                data = fh.read(remaining + 1)
+            if len(data) > remaining:
+                break
+            total += len(data)
+            zf.writestr(zip_entry("proof-scripts", *rel), data)
     tmp.seek(0)
     return tmp
 
@@ -147,7 +214,7 @@ def build_patches_zip(data_dir: str, session_id: str) -> BinaryIO | None:
             if fh is None:
                 continue
             with fh:
-                zf.writestr(f"patches/{name}", fh.read())
+                zf.writestr(zip_entry("patches", name), fh.read())
         manifest = read_deliverable(data_dir, session_id, ARTIFACT_PATHS["remediation_manifest"])
         if manifest is not None:
             zf.writestr("remediation_manifest.json", manifest)

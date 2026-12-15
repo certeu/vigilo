@@ -221,8 +221,18 @@ def build_model_overrides(admin: Any, repo: Repository) -> dict:
 
 
 def capture_source_info(run: Run, repo: Repository, repo_dir: str) -> None:
-    """Best-effort: commit SHA of a GitLab checkout + a persistent browse-only file
-    tree (the checkout is deleted after the run, so grab both now)."""
+    """Best-effort: commit SHA of the source (a GitLab checkout, or the commit an
+    uploaded archive records) + a persistent browse-only file tree (the checkout is
+    deleted after the run, so grab both now)."""
+    if repo.source_type == "upload":
+        try:
+            from src.webapi.ingestion import archive_commit, upload_archive_path
+            from src.webapi.settings import get_settings
+            commit = archive_commit(upload_archive_path(get_settings().uploads_dir, str(repo.id)))
+            if commit:
+                run.commit_sha = commit
+        except Exception as exc:  # pragma: no cover - best-effort
+            logger.warning("archive commit capture failed for run %s: %s", run.id, exc)
     if repo.source_type == "gitlab":
         try:
             import subprocess

@@ -356,7 +356,7 @@ class Explorer:
                  agent_id: uuid.UUID | None = None,
                  on_stored: Callable[[], None] | None = None,
                  recheck_s: float = RECHECK_S,
-                 coalesce_s: float = COALESCE_S,
+                 coalesce_s: float | None = None,
                  retry_backoff_s: tuple[float, ...] = RETRY_BACKOFF_S,
                  cycle_backoff_s: tuple[float, ...] = CYCLE_BACKOFF_S) -> None:
         self.factory = factory
@@ -368,7 +368,8 @@ class Explorer:
         self.agent_id = agent_id
         self.on_stored = on_stored
         self.recheck_s = recheck_s
-        self.coalesce_s = coalesce_s
+        # read at construction, not import: a deployment or test may tune the window
+        self.coalesce_s = COALESCE_S if coalesce_s is None else coalesce_s
         self.retry_backoff_s = retry_backoff_s
         self.cycle_backoff_s = cycle_backoff_s
         self._not_before = 0.0           # loop time before which background cycles pause
@@ -496,8 +497,16 @@ class Explorer:
                                          assessment=self._last_assessment)
                 else:
                     result = await self.cycle(reason)
-            except Exception:                       # never die: log and keep looping
+            except Exception as exc:                # never die: log and keep looping
                 log.exception("explorer cycle failed (run %s)", self.run_id)
+                # ...but it is a failed cycle like any other: counted, so repeated
+                # crashes end the run with an error instead of spinning at the idle
+                # gate until its limit
+                self.failures += 1
+                self.total_failures += 1
+                self.last_error = f"internal error: {type(exc).__name__}: {exc}"[:300]
+                self._not_before = (asyncio.get_running_loop().time()
+                                    + self.cycle_backoff())
             finally:
                 self._running = False
             self.last_result = result or CycleResult(why="failed")

@@ -369,7 +369,9 @@ class TestReadUpdateDelete:
         assert body["name"] == "renamed"
         assert body["scope"]["excluded_paths"] == ["/logout"]
         assert body["scope"]["allowed_hosts"] == ["127.0.0.1"]
-        assert body["limits"]["max_pages"] == 10 and body["limits"]["max_requests"] == 5000
+        # a partial limits patch: the limits it does not name are kept
+        assert body["limits"]["max_pages"] == 10
+        assert body["limits"]["max_requests"] == t["limits"]["max_requests"]
         r = await client.patch(f"/greybox/targets/{t['id']}", headers=h(user_token),
                                json={"archived": True})
         assert r.json()["archived"] is True

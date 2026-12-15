@@ -439,14 +439,19 @@ async def test_admission_registers_the_instrument_and_its_verifier(
 async def test_redefinition_of_an_existing_id_is_rejected(
         session_maker, dyn_run):
     """A second tool.define with an id that already exists (static or dynamic) is
-    a correctness rejection — never a count quota."""
+    a correctness rejection — never a count quota. The SAME definition proposed
+    again is only a duplicate (the model had not seen its pending one yet)."""
     pl, _ = await _planner(session_maker, dyn_run, ["headers.security"])
     made = await _admit_all(session_maker, pl, [
         _spec("tool.define", {"spec": dict(HEADER_SPEC)}, "compose-header")])
     assert isinstance(made[0], GreyboxWorkOrder)
     again = await _admit_all(session_maker, pl, [
         _spec("tool.define", {"spec": dict(HEADER_SPEC)}, "compose-again")])
-    assert isinstance(again[0], Rejection) and again[0].reason == "tool_duplicate"
+    assert isinstance(again[0], Rejection) and again[0].reason == "duplicate"
+    other = await _admit_all(session_maker, pl, [
+        _spec("tool.define", {"spec": {**HEADER_SPEC, "title": "another instrument"}},
+              "compose-other")])
+    assert isinstance(other[0], Rejection) and other[0].reason == "tool_duplicate"
 
 
 async def test_invalid_and_unsafe_proposals_are_refused(session_maker, dyn_run):

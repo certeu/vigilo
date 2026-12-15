@@ -428,14 +428,28 @@ def _handler(ctx: ToolContext, call: _Call, guard_session: str | None):
         if is_nav:
             call.navigations.append({"url": _clean_url(url), "status": resp.status,
                                      "location": entry.get("location")})
-        # Playwright wants a dict; repeated headers (Set-Cookie) are newline-joined
-        merged: dict[str, str] = {}
-        for k, v in rh:
-            merged[k] = f"{merged[k]}\n{v}" if k in merged else v
         _ = decoded
-        await route.fulfill(status=resp.status, headers=merged, body=resp.body or b"")
+        await route.fulfill(status=resp.status, headers=fulfill_headers(rh),
+                            body=resp.body or b"")
 
     return handle
+
+
+def fulfill_headers(headers: list[tuple[str, str]]) -> dict[str, str]:
+    """Response headers as the dict Playwright's ``route.fulfill`` takes. Repeated
+    headers are joined the HTTP way (``", "``); only ``Set-Cookie`` is newline-joined,
+    the one form Playwright splits back into separate cookies. A newline in any other
+    header makes Chromium drop the response without an error: the page then never
+    loads (seen with Next.js, which sends ``X-Nextjs-Prerender`` twice)."""
+    merged: dict[str, str] = {}
+    for k, v in headers:
+        name = next((m for m in merged if m.lower() == k.lower()), k)
+        if name not in merged:
+            merged[name] = v
+        else:
+            sep = "\n" if k.lower() == "set-cookie" else ", "
+            merged[name] = f"{merged[name]}{sep}{v}"
+    return merged
 
 
 async def _ws_refuse(ws_route, call: _Call) -> None:

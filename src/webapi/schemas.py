@@ -427,6 +427,10 @@ class InvitationCreated(InvitationRead):
     email_error: str | None = None
 
 
+class InvitationLink(BaseModel):
+    accept_url: str
+
+
 class AcceptInvite(BaseModel):
     token: str
     password: str

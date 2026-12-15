@@ -134,6 +134,8 @@ def capture_gitlab_tree(repo_id: str, gitlab_url: str, token: str | None) -> int
     shallow clone (fetches tree objects only, not file contents) + ``git ls-tree``. This
     lets the file browser work before the first scan and after scan checkouts are cleaned,
     independent of the ephemeral scan workspace. Best-effort; raises on failure."""
+    from urllib.parse import quote
+
     from src.webapi.ingestion import build_clone_url, guarded_git_env
 
     clone_url = build_clone_url(gitlab_url, token or "")
@@ -148,7 +150,7 @@ def capture_gitlab_tree(repo_id: str, gitlab_url: str, token: str | None) -> int
         if clone.returncode != 0:
             detail = (clone.stderr or "").replace(clone_url, "<clone-url>")
             if token:
-                detail = detail.replace(token, "<token>")
+                detail = detail.replace(token, "<token>").replace(quote(token, safe=""), "<token>")
             raise RuntimeError(f"tree clone failed: {detail.strip()[:200]}")
         ls = subprocess.run(
             ["git", "-C", tmp, "ls-tree", "-r", "--name-only", "HEAD"],

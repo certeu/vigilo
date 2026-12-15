@@ -21,6 +21,7 @@ Adapt to the codebase. A small service may need a single pass; a large monorepo 
 4. **Where can input do harm?** Sinks reachable from entry points: query construction, command execution, file system paths, template rendering, deserialisation, outbound requests built from user data, HTML rendering without encoding, redirects, crypto and token generation, and privileged state changes.
 5. **What defends it?** Input validation layers, output encoding, CSRF protection, CORS, rate limiting, security headers, and proxy or WAF rules in the deployment config. Record where each defence applies and, as importantly, where it does not.
 6. **What is exposed by configuration?** Debug modes, default credentials, committed secrets, permissive CORS, verbose errors, admin or diagnostic routes, and settings that differ between environments.
+7. **What does the git history reveal?** When the checkout carries history, it is part of what an attacker with a clone sees: a credential deleted in a later commit is still leaked. It is worth a look for secrets that were committed and later removed, and for sensitive files that once lived in the repository, using whatever approach fits the project. Note the commit and path for anything you find and whether it is still in the current tree; if there is no history to look at, mention it under Coverage notes.
 
 If the engagement section gives a live deployment URL and it is reachable, confirm the map against it with light, read-only requests: fetch the main pages and a sample of API routes, record response headers and cookies, check whether documented routes are live, and, if a login is described above, log in once to see the authenticated surface. Do not attack anything at this stage. If there is no live deployment, say so in the document and continue from code alone. If the login fails, set `live_target.login_verified` to `false`, describe the failure under Live observations, and finish the survey from the code and the unauthenticated surface.
 
@@ -39,7 +40,7 @@ A Markdown document with these sections. Lead each section with the security-rel
 5. **Sinks**: a table of dangerous sinks with kind, `path:line`, the entry points that reach them, and the defence in place (or "none seen").
 6. **Outbound requests and integrations**: every place the server makes requests or connections influenced by user data or configuration, with `path:line`.
 7. **Defences**: what exists, where it applies, and where it is missing.
-8. **Configuration and secrets**: risky settings, committed secrets (masked), debug and admin surfaces.
+8. **Configuration and secrets**: risky settings, committed secrets (masked), including any found only in git history, debug and admin surfaces.
 9. **Live observations**: what the running target confirmed or contradicted (omit if there is no live target).
 10. **Hotspots**: a ranked list of specific suspicions for the planner. Each item names the entry point, the code location, what might be wrong and why you suspect it. These are hypotheses, not findings.
 11. **Coverage notes**: what you could not examine or resolve, so later stages know the edges of the map.

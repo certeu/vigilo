@@ -9,6 +9,12 @@ timing, check/verify/crawl tools are replaced in the tool registry by scripted f
 that record when they start and end (``Lab``). The planner, supervisor, graph,
 hints API and persistence are the real ones. Nothing outside 127.0.0.1 is requested.
 
+Timing windows are GATES, not sleeps: a scripted tool that must stay busy (so the
+behaviour under test can happen while it runs) holds until the event the test is
+about occurred (``until=``), with its delay only as a cap. A passing run never
+waits out a delay; a failing one degrades to the old fixed timing and fails on the
+assertion.
+
 Run: pytest tests/greybox_web/test_pipeline_adaptivity.py -q -s   (-s prints traces)
 """
 from __future__ import annotations
@@ -34,8 +40,9 @@ from src.greybox_web.scope import ScopePolicy
 from src.greybox_web.tools import (
     FindingSpec, Observation, PageInfo, ToolResult, ToolSpec, VerifyResult,
 )
-from tests.greybox_web.conftest import create_target, h, start_run
-from tests.greybox_web.conftest import FAST_LIMITS
+from tests.greybox_web.conftest import (
+    FAST_LIMITS, create_target, h, restored, save_recording, start_run,
+)
 
 CHECKS = ("headers.security", "headers.disclosure", "cookies.flags", "cors.policy",
           "exposure.files", "exposure.dirlisting")
@@ -56,14 +63,47 @@ class Lab:
         self.mp = monkeypatch
         self.t0 = time.monotonic()
         self.log: list[tuple[float, str, str, str]] = []   # (t, start|end, tool, url)
+        self._gates: dict[str, asyncio.Event] = {}
+        self._watch: list[tuple[str, object]] = []
 
     def mark(self, ev: str, tool: str, url: str | None) -> None:
         self.log.append((round(time.monotonic() - self.t0, 3), ev, tool, url or ""))
+        for name, pred in self._watch:
+            if pred(ev, tool, url or ""):
+                self.open(name)
+
+    # gates: a scripted tool holds until the gate opens (its delay is only a cap)
+    def gate(self, name: str) -> asyncio.Event:
+        return self._gates.setdefault(name, asyncio.Event())
+
+    def open(self, name: str) -> None:
+        self.gate(name).set()
+
+    def on(self, name: str, pred) -> str:
+        """Open gate ``name`` when a mark matches ``pred(ev, tool, url)``."""
+        self._watch.append((name, pred))
+        return name
+
+    async def hold(self, delay: float, until: str | None) -> None:
+        if until is None:
+            await asyncio.sleep(delay)
+            return
+        try:
+            await asyncio.wait_for(self.gate(until).wait(), delay)
+        except asyncio.TimeoutError:
+            pass
 
     def t(self, ev: str, tool: str, url_suffix: str = "") -> float | None:
         for t, e, tl, u in self.log:
             if e == ev and tl == tool and u.endswith(url_suffix):
                 return t
+        return None
+
+    def seq(self, ev: str, tool: str, url_suffix: str = "") -> int | None:
+        """Position of the first matching mark: ORDER, immune to equal timestamps."""
+        for i, (_t, e, tl, u) in enumerate(self.log):
+            if e == ev and tl == tool and u.endswith(url_suffix):
+                return i
         return None
 
     def count(self, ev: str, tool: str) -> int:
@@ -73,12 +113,13 @@ class Lab:
         self.mp.setitem(tools._TOOLS, tool_id, ToolSpec(tool_id, kind, fn))
 
     def checks(self, delay: float = 0.0, *, finding_from: str | None = None,
-               observe: bool = False, only: tuple[str, ...] = CHECKS) -> None:
+               observe: bool = False, only: tuple[str, ...] = CHECKS,
+               until: str | None = None) -> None:
         for tool_id in only:
             async def run(ctx, _t=tool_id):
                 url = ctx.params.get("url")
                 self.mark("start", _t, url)
-                await asyncio.sleep(delay)
+                await self.hold(delay, until)
                 res = ToolResult(summary="fake")
                 if observe:
                     res.observations = [Observation(key=f"obs:{_t}:{url}", label=f"{_t} ran",
@@ -92,21 +133,24 @@ class Lab:
                 return res
             self._put(tool_id, "check", run)
 
-    def verifier(self, check_id: str, delay: float = 0.0) -> None:
+    def verifier(self, check_id: str, delay: float = 0.0, *,
+                 until: str | None = None) -> None:
         async def run(ctx, _t=f"verify.{check_id}"):
             self.mark("start", _t, ctx.params.get("url"))
-            await asyncio.sleep(delay)
+            await self.hold(delay, until)
             self.mark("end", _t, ctx.params.get("url"))
             return VerifyResult(confirmed=True, method="fake", note="ok")
         self._put(f"verify.{check_id}", "verify", run)
 
-    def crawl(self, script) -> None:
-        """``script(seeds) -> (delay_s, [paths])``: a crawl that reports those pages."""
+    def crawl(self, script, *, until: str | None = None) -> None:
+        """``script(seeds) -> (delay_s, [paths])``: a crawl that reports those pages
+        (held up to ``delay_s``, released early by gate ``until``)."""
         async def run(ctx):
             seeds = list(ctx.params.get("seeds") or [])
             self.mark("start", "discovery.crawl", ",".join(seeds))
             delay, paths = script(seeds)
-            await asyncio.sleep(delay)
+            if delay:
+                await self.hold(delay, until)
             base = ctx.base_url.rstrip("/")
             pages = [PageInfo(url=base + (p[0] if isinstance(p, tuple) else p),
                               status=200, content_type="text/html", fetched=True,
@@ -225,11 +269,10 @@ async def format_trace(session_maker, run_id: str) -> list[str]:
     return out
 
 
-async def test_trace_of_a_default_run(client, user_token, session_maker, live_target,
-                                      target_server):
-    """Evidence run: real tools, default checks. Prints the trace with ``-s``."""
-    run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
-    await finish(worker)
+async def test_trace_of_a_default_run(session_maker, standard_run):
+    """Evidence run: real tools, default checks (the session's recorded standard
+    run). Prints the trace with ``-s``."""
+    run_id = standard_run["run"]["id"]
     lines = await format_trace(session_maker, run_id)
     print("\n" + "\n".join(lines))
     text = "\n".join(lines)
@@ -250,20 +293,28 @@ async def test_checks_start_while_discovery_is_still_running(
     # plan, so they are scripted too: whichever check the model picks first, the
     # check lane must not wait for the end of discovery
     lab.checks(0.0, only=CHECKS + PENTEST_CHECKS)
-    lab.crawl(lambda seeds: (2.0, []))                 # a long crawl
+    # a long crawl: it only ends once a check started (or after 5 s, then the
+    # assertion below fails)
+    started = lab.on("check started", lambda ev, tl, _u: ev == "start"
+                     and tl in CHECKS + PENTEST_CHECKS)
+    lab.crawl(lambda seeds: (5.0, []), until=started)
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
     await finish(worker)
-    first_check = min(t for t, e, tl, _u in lab.log
+    first_check = min(i for i, (_t, e, tl, _u) in enumerate(lab.log)
                       if e == "start" and tl in CHECKS + PENTEST_CHECKS)
-    crawl_end = lab.t("end", "discovery.crawl")
+    crawl_end = lab.seq("end", "discovery.crawl")
     assert first_check < crawl_end, "checks must not wait for the end of discovery"
 
 
 async def test_late_discovered_endpoint_still_gets_checked(
         client, user_token, session_maker, live_target, lab):
     """An endpoint found by the crawl while earlier checks are still draining."""
-    lab.checks(0.8)
-    lab.crawl(lambda seeds: (1.0, ["/api/late"]))
+    # checks drain until the crawl ended; the crawl reports /api/late once checks run
+    crawled = lab.on("crawl ended", lambda ev, tl, _u: ev == "end"
+                     and tl == "discovery.crawl")
+    started = lab.on("check started", lambda ev, tl, _u: ev == "start" and tl in CHECKS)
+    lab.checks(3.0, until=crawled)
+    lab.crawl(lambda seeds: (3.0, ["/api/late"]), until=started)
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
     await finish(worker)
     wos = await work_orders(session_maker, run_id)
@@ -276,14 +327,31 @@ async def test_late_discovered_endpoint_still_gets_checked(
 
 async def test_verification_interleaves_with_checks(
         client, user_token, session_maker, live_target, lab):
-    lab.checks(0.8)
+    # once the finding exists, checks keep draining until verification started:
+    # interleaved verification releases them at once, a verify-after-all-checks
+    # pipeline would hold each one for the full cap and fail the assertion
+    finding = lab.on("finding", lambda ev, tl, _u: ev == "end" and tl == "exposure.files")
+    verifying = lab.on("verifying", lambda ev, tl, _u: ev == "start"
+                       and tl == "verify.exposure.files")
+
+    async def drain(ctx, tl):
+        url = ctx.params.get("url")
+        lab.mark("start", tl, url)
+        if lab.gate(finding).is_set():
+            await lab.hold(0.8, verifying)
+        lab.mark("end", tl, url)
+        return ToolResult(summary="fake")
+    for tool_id in CHECKS:
+        if tool_id != "exposure.files":
+            lab._put(tool_id, "check", lambda ctx, _t=tool_id: drain(ctx, _t))
     lab.checks(0.0, finding_from="exposure.files", only=("exposure.files",))
     lab.verifier("exposure.files", 0.0)
     lab.crawl(lambda seeds: (0.0, []))
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
     await finish(worker)
-    v_start = lab.t("start", "verify.exposure.files")
-    last_check_end = max(t for t, e, tl, _u in lab.log if e == "end" and tl in CHECKS)
+    v_start = lab.seq("start", "verify.exposure.files")
+    last_check_end = max(i for i, (_t, e, tl, _u) in enumerate(lab.log)
+                         if e == "end" and tl in CHECKS)
     assert v_start is not None and v_start < last_check_end
 
 
@@ -292,11 +360,10 @@ async def test_verification_interleaves_with_checks(
 
 async def test_focus_hint_reorders_pending_work_within_one_planner_cycle(
         client, user_token, session_maker, live_target, lab):
-    lab.checks(1.5)                       # both checker slots busy, others queue
+    lab.checks(5.0, until="hint addressed")   # both checker slots busy, others queue
     lab.crawl(lambda seeds: (0.0, []))
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
-    await _wait(lambda: lab.count("start", "cors.policy") + sum(
-        lab.count("start", t) for t in CHECKS if t != "cors.policy") >= 2)
+    await _wait(lambda: sum(lab.count("start", t) for t in CHECKS) >= 2)
     posted = time.monotonic()
     hint_row = await hint(client, user_token, run_id, "focus", "/api/data")
     for _ in range(100):
@@ -305,6 +372,7 @@ async def test_focus_hint_reorders_pending_work_within_one_planner_cycle(
             break
         await asyncio.sleep(0.02)
     latency = time.monotonic() - posted
+    lab.open("hint addressed")
     assert row["status"] == "addressed", row
     assert latency < 1.0, f"hint took {latency:.2f}s (loop wakes every 0.5s)"
     await finish(worker)
@@ -318,7 +386,10 @@ async def test_hint_during_verification_can_still_add_discovery(
         client, user_token, session_maker, live_target, lab):
     lab.checks(0.0)
     lab.checks(0.0, finding_from="exposure.files", only=("exposure.files",))
-    lab.verifier("exposure.files", 3.0)                     # verification is the long pole
+    # verification is the long pole: it lasts until the seeded endpoint is checked
+    seeded = lab.on("seeded checked", lambda ev, tl, u: ev == "end"
+                    and tl == "cors.policy" and u.endswith("/api/seeded"))
+    lab.verifier("exposure.files", 5.0, until=seeded)
     lab.crawl(lambda seeds: (0.0, ["/api/seeded"] if any("/late-seed" in s for s in seeds)
                              else []))
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
@@ -326,14 +397,19 @@ async def test_hint_during_verification_can_still_add_discovery(
     row = await hint(client, user_token, run_id, "add_seed", "/late-seed")
     await finish(worker)
     assert (await hint_status(client, user_token, run_id, row["id"]))["status"] == "addressed"
-    v_end = lab.t("end", "verify.exposure.files")
     assert lab.t("start", "cors.policy", "/api/seeded") is not None
+    # ...and that happened while verification was still running
+    assert lab.seq("start", "cors.policy", "/api/seeded") < lab.seq(
+        "end", "verify.exposure.files")
 
 
 async def test_focus_is_standing_new_endpoints_under_the_prefix_inherit_it(
         client, user_token, session_maker, live_target, lab):
-    lab.checks(0.8)
-    lab.crawl(lambda seeds: (0.5, ["/api/zone/x"] if any("/api/zone/" in s for s in seeds)
+    # checks stay busy (the run stays alive) until the focus seed was crawled
+    zone = lab.on("zone crawled", lambda ev, tl, u: ev == "end"
+                  and tl == "discovery.crawl" and "/api/zone/" in u)
+    lab.checks(5.0, until=zone)
+    lab.crawl(lambda seeds: (0.0, ["/api/zone/x"] if any("/api/zone/" in s for s in seeds)
                              else []))
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
     await hint(client, user_token, run_id, "focus", "/api/zone/")
@@ -350,8 +426,12 @@ async def test_focus_is_standing_new_endpoints_under_the_prefix_inherit_it(
 async def test_analyst_seed_starts_while_a_long_crawl_is_running(
         client, user_token, session_maker, live_target, lab):
     lab.checks(0.0)
-    lab.crawl(lambda seeds: (3.0, []) if len(seeds) > 1 or seeds == [
-        live_target["base_url"]] or not any("/hot" in s for s in seeds) else (0.0, []))
+    # the main crawl is long: it lasts until the analyst's seed started (cap 5 s)
+    hot = lab.on("hot started", lambda ev, tl, u: ev == "start"
+                 and tl == "discovery.crawl" and "/hot" in u)
+    lab.crawl(lambda seeds: (5.0, []) if len(seeds) > 1 or seeds == [
+        live_target["base_url"]] or not any("/hot" in s for s in seeds) else (0.0, []),
+        until=hot)
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
     await _wait(lambda: lab.t("start", "discovery.crawl") is not None)
     posted = time.monotonic() - lab.t0
@@ -367,7 +447,13 @@ async def test_analyst_seed_starts_while_a_long_crawl_is_running(
 # --------------------------------------------------- 6. leads as hypotheses
 
 
-async def _auth_run(client, user_token, session_maker, target_server, lab):
+@pytest.fixture
+async def auth_lead_run(request, client, user_token, session_maker, target_server, lab):
+    """A run whose crawl reports a login form (scripted tools): the lead tests all
+    read the same run, recorded once per session (see conftest)."""
+    rec = restored(request)
+    if rec is not None:
+        return rec["run_id"]
     lab.checks(0.0)
     lab.auth()
     login = {"user_field": "user", "password_field": "pw", "fields": {}, "method": "POST"}
@@ -376,6 +462,7 @@ async def _auth_run(client, user_token, session_maker, target_server, lab):
                             limits=dict(FAST_LIMITS), scope={"allow_auth_testing": True})
     run_id, worker = await start_bg(client, user_token, t["id"], session_maker)
     await finish(worker)
+    save_recording(request, {"run_id": run_id})
     return run_id
 
 
@@ -392,18 +479,18 @@ async def _lead_and_edges(session_maker, run_id, label_has: str = ""):
 
 
 async def test_lead_settles_refuted_when_its_check_ran_clean(
-        client, user_token, session_maker, target_server, lab):
-    run_id = await _auth_run(client, user_token, session_maker, target_server, lab)
+        session_maker, auth_lead_run):
+    run_id = auth_lead_run
     lead, _incoming = await _lead_and_edges(session_maker, run_id, "Session handling")
     assert lead.status == "refuted" and lead.outcome == "ruled_out"
     assert lead.data.get("hypothesis")
 
 
 async def test_mapping_lead_is_explored_not_refuted(
-        client, user_token, session_maker, target_server, lab):
+        session_maker, auth_lead_run):
     """A direction investigated by discovery only (map the surface) that produced
     observations is established, never "refuted"."""
-    run_id = await _auth_run(client, user_token, session_maker, target_server, lab)
+    run_id = auth_lead_run
     lead, incoming = await _lead_and_edges(session_maker, run_id, "API authorization")
     assert lead.status == "confirmed" and lead.outcome == "reported"
     assert lead.data["evidence"] == {"supports": 1, "contradicts": 0}
@@ -412,16 +499,16 @@ async def test_mapping_lead_is_explored_not_refuted(
 
 
 async def test_lead_is_spawned_from_an_observation(
-        client, user_token, session_maker, target_server, lab):
-    run_id = await _auth_run(client, user_token, session_maker, target_server, lab)
+        session_maker, auth_lead_run):
+    run_id = auth_lead_run
     _lead, incoming = await _lead_and_edges(session_maker, run_id)
     # the login direction is the model's hypothesis: spawned from its reasoning
     assert ("spawned", "reasoning") in incoming
 
 
 async def test_settled_lead_records_an_outcome(
-        client, user_token, session_maker, target_server, lab):
-    run_id = await _auth_run(client, user_token, session_maker, target_server, lab)
+        session_maker, auth_lead_run):
+    run_id = auth_lead_run
     lead, _ = await _lead_and_edges(session_maker, run_id)
     assert lead.status in ("confirmed", "refuted", "inconclusive")
     assert lead.outcome is not None
@@ -579,7 +666,7 @@ async def test_crawl_is_incremental_and_page_limit_is_exact(
 
 async def test_hint_wakes_the_planner_in_process_within_300ms(
         client, user_token, session_maker, live_target, lab):
-    lab.checks(2.0)                          # nothing finishes: only the wake-up can react
+    lab.checks(5.0, until="measured")       # nothing finishes: only the wake-up can react
     lab.crawl(lambda seeds: (0.0, []))
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
     await _wait(lambda: sum(lab.count("start", t) for t in CHECKS) >= 2)
@@ -591,17 +678,25 @@ async def test_hint_wakes_the_planner_in_process_within_300ms(
             break
         await asyncio.sleep(0.01)
     latency = time.monotonic() - posted
+    lab.open("measured")
     await finish(worker)
     assert st["status"] == "addressed" and latency < 0.3, latency
 
 
 async def test_hydrate_rebuilds_the_planner_state_from_the_database(
         client, user_token, session_maker, live_target, lab):
-    lab.checks(0.3)
+    lab.checks(5.0, until="hints addressed")   # the run lives until both are handled
     lab.crawl(lambda seeds: (0.0, []))
     run_id, worker = await start_bg(client, user_token, live_target["id"], session_maker)
-    await hint(client, user_token, run_id, "focus", "/api/")
-    await hint(client, user_token, run_id, "skip_check", "exposure.dirlisting")
+    rows = [await hint(client, user_token, run_id, "focus", "/api/"),
+            await hint(client, user_token, run_id, "skip_check", "exposure.dirlisting")]
+    for _ in range(500):
+        states = [(await hint_status(client, user_token, run_id, r["id"]))["status"]
+                  for r in rows]
+        if "open" not in states:
+            break
+        await asyncio.sleep(0.02)
+    lab.open("hints addressed")
     await finish(worker)
     rid = uuid.UUID(run_id)
     wos = await work_orders(session_maker, run_id)

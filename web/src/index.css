@@ -93,3 +93,15 @@
     @apply my-3 border-l-2 border-line pl-4 text-slate;
   }
 }
+
+/* Short markdown fragments inside the report (summary paragraphs, root causes) */
+.markdown-inline p {
+  margin: 0 0 0.5rem;
+}
+.markdown-inline p:last-child {
+  margin-bottom: 0;
+}
+.markdown-inline code {
+  font-family: theme("fontFamily.mono");
+  font-size: 0.85em;
+}

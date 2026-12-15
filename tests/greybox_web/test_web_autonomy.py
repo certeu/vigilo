@@ -50,6 +50,11 @@ from tests.greybox_web.fixtures import idp_app, spa_app
 pytestmark = [pytest.mark.slow, pytest.mark.skipif(not browser.available(),
                                 reason="Playwright is not installed")]
 
+# the fixture SPA renders in milliseconds on localhost: the agent asks for a short
+# settle (``wait_ms``, a tool parameter a model may set) instead of the 1.2 s default
+# meant for real applications; the network-idle wait still applies
+FAST_SETTLE_MS = 150
+
 LIMITS = {"rate_limit_rps": 50, "max_requests": 600, "request_timeout_s": 5,
           "max_duration_s": 180, "max_pages": 20, "max_concurrency": 4}
 
@@ -144,7 +149,8 @@ def web_agent(trace: dict):
             if f"{tool} {target}" not in done:
                 acts.append(_act(tool, *a, **kw))
 
-        once("browser.visit", base, {"url": base}, "render the application",
+        once("browser.visit", base, {"url": base, "wait_ms": FAST_SETTLE_MS},
+             "render the application",
              "anon-root")
         if "Sign in" in texts and "/api/session" not in paths:
             hyps.append({"id": "h-login", "label": "script-driven login",
@@ -164,13 +170,14 @@ def web_agent(trace: dict):
         if "ana" in sessions:
             for frag in ("#/dashboard", "#/reports", "#/settings"):
                 once("browser.visit", f"{base}{frag}|as:ana",
-                     {"url": base + frag, "session": "ana"},
+                     {"url": base + frag, "session": "ana", "wait_ms": FAST_SETTLE_MS},
                      "walk the app as ana", "ana-" + frag.strip("#/"))
             for kind, ref in sorted(set(re.findall(
                     r"href=#/(notebooks|reports)/(\d+)", texts)))[:2]:
                 frag = f"#/{kind}/{ref}"
                 once("browser.visit", f"{base}{frag}|as:ana",
-                     {"url": base + frag, "session": "ana"}, "open one record",
+                     {"url": base + frag, "session": "ana", "wait_ms": FAST_SETTLE_MS},
+                     "open one record",
                      f"ana-{kind}-{ref}")
         objects = sorted(p for p in paths if re.fullmatch(r"/api/\w+/\d+", p))
         if objects and len(sessions) >= 2:
@@ -328,7 +335,8 @@ def sso_agent():
         base = k["run"]["base_url"]
         done = " ".join((k.get("work") or {}).get("history") or [])
         if "browser.visit" not in done:
-            return _reply([_act("browser.visit", {"url": base}, "render", "root")])
+            return _reply([_act("browser.visit", {"url": base, "wait_ms": FAST_SETTLE_MS},
+                                        "render", "root")])
         return _reply([], assessment="adequate")
     return respond
 

@@ -4,6 +4,7 @@ import {
   assetVisual, AUTO_COLLAPSE_ENDPOINTS, clusterId, coverageFraction, coverageSummary, deriveNetworkView, EMPTY_ASSET_GRAPH, endpointPath,
   endpointSurface, expireAssetMarks, filterAssets, mergeAssetGraph, parentMap, pathPrefix, riskLevel, serviceSurface, type ViewOptions,
   displayService, hiddenStaticIds, isFoldedStatic, kindCounts, staticClusterId, staticGroups,
+  endpointStatusCodes, foundByLabels, hiddenNotFoundIds, isNotFoundEndpoint, notFoundClusterId, notFoundPaths, serviceNotFound, uniqueTech,
 } from "./model";
 import { layoutNetwork } from "./layout";
 
@@ -340,3 +341,72 @@ describe("static assets are folded", () => {
   });
 });
 const NO_FILTERS = { kind: "all", state: "all", query: "" } as const;
+
+describe("not-found paths are folded", () => {
+  function probed() {
+    const nodes: AssetNode[] = [node("h", "host"), node("s", "service", { parent_id: "h" })];
+    nodes.push(node("home", "endpoint", { parent_id: "s", label: "/", tested: true, data: { status_codes: [200] } }));
+    nodes.push(node("login", "endpoint", { parent_id: "s", label: "/login", data: { surface: { status_codes: [200, 404] } } }));
+    nodes.push(node("ref", "endpoint", { parent_id: "s", label: "/api/never-fetched" }));
+    nodes.push(node("act", "endpoint", { parent_id: "s", label: "/actuator", tested: true, data: { status_codes: [404] } }));
+    nodes.push(node("sw", "endpoint", { parent_id: "s", label: "/swagger.json", data: { surface: { status_codes: ["410"] } } }));
+    nodes.push(node("gql", "endpoint", { parent_id: "s", label: "/graphql", data: { status_codes: [404], surface: { status_codes: [404] } } }));
+    nodes.push(node("gqlq", "parameter", { parent_id: "gql", label: "query" }));
+    nodes.push(node("leak", "endpoint", { parent_id: "s", label: "/.env", finding_count: 1, data: { status_codes: [404] } }));
+    nodes.push(node("js404", "endpoint", { parent_id: "s", label: "/_next/static/gone.js", data: { status_codes: [404] } }));
+    return { nodes: new Map(nodes.map((n) => [n.id, n])), edges: new Map<string, AssetEdge>() };
+  }
+  it("reads the status codes from data and the surface, and recognises only-404/410 paths without findings", () => {
+    const g = probed();
+    expect(endpointStatusCodes(g.nodes.get("login")!)).toEqual([200, 404]);
+    expect(endpointStatusCodes(g.nodes.get("gql")!)).toEqual([404]);
+    const nf = [...g.nodes.values()].filter(isNotFoundEndpoint).map((n) => n.id);
+    // Never fetched, mixed codes, a finding or a static file: not folded here.
+    expect(nf).toEqual(["act", "sw", "gql"]);
+    expect(isNotFoundEndpoint(node("x", "endpoint", { in_scope: false, data: { status_codes: [404] } }))).toBe(false);
+  });
+  it("collapses them into one group per service on the map, expandable and revealed by a selection", () => {
+    const g = probed();
+    const v = deriveNetworkView(g, OPTS);
+    const grp = v.nodes.find((n) => n.id === notFoundClusterId("s"))!;
+    expect(grp.cluster).toMatchObject({ total: 3, tested: 1, expanded: false, notFound: true });
+    expect(v.nodes.some((n) => ["act", "sw", "gql", "gqlq"].includes(n.id))).toBe(false);
+    expect(v.endpointCount).toBe(4);
+    const open = deriveNetworkView(g, { ...OPTS, clusterOverrides: new Map([[notFoundClusterId("s"), true]]) });
+    expect(open.nodes.filter((n) => n.parent === notFoundClusterId("s")).map((n) => n.id)).toEqual(["act", "gql", "sw"]);
+    expect(deriveNetworkView(g, { ...OPTS, showNotFound: true }).nodes.find((n) => n.id === notFoundClusterId("s"))!.cluster!.expanded).toBe(true);
+    expect(deriveNetworkView(g, { ...OPTS, reveal: new Set(["gqlq"]) }).nodes.find((n) => n.id === notFoundClusterId("s"))!.cluster!.expanded).toBe(true);
+  });
+  it("leaves them out of the counts, the coverage and the table unless asked", () => {
+    const g = probed();
+    const c = kindCounts(g.nodes.values());
+    expect([c.endpoint, c.notFound, c.staticAssets, c.parameter]).toEqual([4, 3, 1, 0]);
+    expect(c.endpoint + c.notFound + c.staticAssets).toBe([...g.nodes.values()].filter((n) => n.kind === "endpoint").length);
+    expect(coverageSummary({ coverage: null, nodes: g.nodes })).toMatchObject({ inScope: 4, tested: 1, notFound: 3 });
+    // The server counts them as in scope: they are taken out of its figures too.
+    const server = coverageSummary({ coverage: { in_scope_endpoints: 7, tested_endpoints: 2, definition: "D" }, nodes: g.nodes });
+    expect(server).toMatchObject({ inScope: 4, tested: 1, source: "server" });
+    expect(server.definition).toMatch(/^D .*404\/410/);
+    const eps = (o: object) => filterAssets(g.nodes.values(), { ...NO_FILTERS, ...o }).filter((n) => n.kind === "endpoint").map((n) => n.id);
+    expect(eps({})).not.toContain("act");
+    expect(eps({ showNotFound: true })).toEqual(expect.arrayContaining(["act", "sw", "gql"]));
+    expect(eps({ showNotFound: true })).not.toContain("js404");
+    expect(hiddenNotFoundIds(g.nodes.values()).has("gqlq")).toBe(true);
+    expect(notFoundPaths(g.nodes.values())).toEqual(["/actuator", "/graphql", "/swagger.json"]);
+    expect(serviceNotFound("s", g)).toEqual({ total: 3, tested: 1 });
+  });
+});
+
+describe("table helpers", () => {
+  it("maps data.source to short 'found by' labels; an endpoint without one came from a probe", () => {
+    expect(foundByLabels(node("a", "endpoint", { data: { source: ["browser:xhr", "browser:fetch", "script:https://t/_next/static/a.js"] } }))).toEqual(["Browser", "JavaScript"]);
+    expect(foundByLabels(node("a", "endpoint", { data: { source: ["robots.txt", "sitemap.xml"] } }))).toEqual(["robots/sitemap"]);
+    expect(foundByLabels(node("a", "endpoint"))).toEqual(["Probe"]);
+    expect(foundByLabels(node("a", "service"))).toEqual([]);
+  });
+  it("dedupes technologies case-insensitively and drops the server banner from them", () => {
+    expect(uniqueTech(["Next.js", "uvicorn", "next.js", " Uvicorn "])).toEqual(["Next.js", "uvicorn"]);
+    expect(uniqueTech(["Next.js", "uvicorn"], "uvicorn")).toEqual(["Next.js"]);
+    expect(serviceSurface({ surface: { server: "uvicorn", technologies: ["Next.js", "uvicorn", "UVICORN"] } })!.technologies).toEqual(["Next.js"]);
+  });
+});

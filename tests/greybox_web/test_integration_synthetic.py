@@ -107,14 +107,11 @@ async def _count(session_maker, model, run_id) -> int:
 
 
 @pytest.fixture
-async def full_run(client, user_token, session_maker, live_target, target_server):
-    key = uuid.uuid4().hex
-    r = await start_run(client, user_token, live_target["id"], key=key)
-    assert r.status_code == 201, r.text
-    run_id = r.json()["id"]
-    assert str(await run_worker_once(session_maker)) == run_id
-    body = (await client.get(f"/greybox/runs/{run_id}", headers=h(user_token))).json()
-    return SimpleNamespace(id=run_id, key=key, body=body, target=live_target,
+async def full_run(standard_run, session_maker):
+    """The standard run (recorded once per session, see conftest) and its events."""
+    run_id = standard_run["run"]["id"]
+    return SimpleNamespace(id=run_id, key=standard_run["key"], body=standard_run["run"],
+                           target=standard_run["target"],
                            events=await _events(session_maker, run_id))
 
 

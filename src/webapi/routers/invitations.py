@@ -24,6 +24,7 @@ from src.webapi.schemas import (
     AcceptInvite,
     InvitationCreate,
     InvitationCreated,
+    InvitationLink,
     InvitationRead,
 )
 from src.webapi.settings import get_settings
@@ -37,6 +38,10 @@ def _to_read(inv: Invitation) -> InvitationRead:
         id=inv.id, email=inv.email, role=inv.role,
         accepted=inv.accepted_at is not None, created_at=inv.created_at,
     )
+
+
+def _accept_url(inv: Invitation) -> str:
+    return f"{get_settings().ui_base_url or ''}/accept-invite?token={inv.token}"
 
 
 @router.post("/invitations", response_model=InvitationCreated,
@@ -59,8 +64,7 @@ async def create_invitation(
     await session.commit()
     await session.refresh(inv)
 
-    base = get_settings().ui_base_url or ""
-    link = f"{base}/accept-invite?token={inv.token}"
+    link = _accept_url(inv)
     body = (
         f"You've been invited to Vigilo as '{inv.role}'.\n\n"
         f"Set your password here: {link}\n"
@@ -95,6 +99,21 @@ async def list_invitations(
 ) -> list[InvitationRead]:
     rows = (await session.scalars(select(Invitation))).all()
     return [_to_read(i) for i in rows]
+
+
+@router.get("/invitations/{invitation_id}/link", response_model=InvitationLink)
+async def invitation_link(
+    invitation_id: uuid.UUID,
+    _: User = Depends(require_admin),
+    session: AsyncSession = Depends(get_async_session),
+) -> InvitationLink:
+    """The accept link of a pending invitation, so an admin can hand it over directly
+    when the email did not arrive (or SMTP is unreachable). Same token as the email:
+    a link already sent keeps working."""
+    inv = await session.get(Invitation, invitation_id)
+    if inv is None or inv.accepted_at is not None:
+        raise HTTPException(status_code=404, detail="No pending invitation with that id")
+    return InvitationLink(accept_url=_accept_url(inv))
 
 
 @router.delete("/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)

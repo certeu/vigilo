@@ -567,6 +567,34 @@ async def test_run_fails_with_a_clear_error_when_the_model_keeps_failing(
     assert len(await _events(session_maker, run_id, "agent.failed")) == 1   # once
 
 
+async def test_a_crashing_cycle_counts_as_a_failure_and_ends_the_run(
+        agent_env, monkeypatch, client, user_token, session_maker):
+    """An unexpected exception inside a cycle (not a model error) used to be logged
+    and swallowed without being counted: the idle gate then asked again until its
+    limit, ~1000 planner events and seconds of spinning, and the run 'completed'."""
+    _patch_client(monkeypatch, _Flaky(0))
+
+    async def broken_snapshot(self):
+        raise RuntimeError("knowledge snapshot exploded")
+    monkeypatch.setattr(Explorer, "_snapshot", broken_snapshot)
+    server, url = serve(build_ticketing_api())
+    try:
+        run_id = await _queue(client, user_token, url)
+        from src.greybox_web.worker import run_once
+        await asyncio.wait_for(run_once(
+            session_maker, explorer_options={"retry_backoff_s": (0.0,),
+                                             "cycle_backoff_s": (0.0,)}),
+            timeout=60)
+    finally:
+        server.should_exit = True
+    async with session_maker() as s:
+        run = await s.get(GreyboxRun, run_id)
+        assert run.status == "failed", (run.status, run.end_reason)
+        assert "knowledge snapshot exploded" in (run.error_summary or "")
+    # three crashed cycles end it: a handful of planner notes, not an idle-gate spin
+    assert len(await _events(session_maker, run_id, "planner.decision")) < 20
+
+
 async def test_run_survives_two_failed_cycles_and_completes(
         agent_env, monkeypatch, client, user_token, session_maker):
     flaky = _Flaky(6)           # cycles 1 and 2 fail (3 attempts each), cycle 3 answers

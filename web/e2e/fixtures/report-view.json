@@ -1,0 +1,214 @@
+{
+ "findings": [
+  {
+   "id": "VG-002",
+   "title": "Search input reaches SQL",
+   "source": "code",
+   "category": "injection",
+   "severity": "high",
+   "confidence": "conditional",
+   "proof": "confirmed",
+   "possible_false_positive": false,
+   "in_report": true,
+   "cwe": "CWE-89",
+   "location": "app/search.py:42",
+   "description": "The search term is concatenated. <img src=x onerror=\"window.__pwned=1\"> <script>window.__pwned=2</script>",
+   "evidence": "",
+   "legitimate_reason": "",
+   "combines": [],
+   "attack_path": [
+    "Send a crafted search term",
+    "Read other users' data"
+   ],
+   "entry_point": "",
+   "data_flow": "search query parameter \u2192 Database.execute",
+   "preconditions": [
+    "Search endpoint enabled"
+   ],
+   "proof_summary": "",
+   "proof_input": "",
+   "rationale": "Needs the search endpoint.",
+   "note": "",
+   "conditional_on": [
+    "SEARCH_ENABLED=true"
+   ],
+   "reachability": "",
+   "package": "",
+   "fixed_version": "",
+   "cves": "",
+   "manifest": "",
+   "references": [],
+   "fix_status": "not_tested",
+   "fix_method": "harness_error",
+   "has_fix": true,
+   "proof_script": "VG-002_harness.py",
+   "patches": [
+    {
+     "name": "VG-002.patch",
+     "diff": "--- a/app/search.py\n+++ b/app/search.py\n",
+     "truncated": false
+    }
+   ],
+   "hardening": false,
+   "member_of": "",
+   "members": [
+    {
+     "id": "VG-004",
+     "title": "Search sort order not validated",
+     "location": "app/search.py:50",
+     "proof": "partial",
+     "proof_script": "",
+     "severity": "high"
+    }
+   ],
+   "demonstrated_by": [
+    "VG-002"
+   ],
+   "partial_by": [
+    "VG-004"
+   ],
+   "writeup": {
+    "exploit": "**Preconditions:** Search endpoint enabled\n\n\n\n**Exploitation.** Send a search term with a quote.\n\n<img src=x onerror=\"window.__pwned=3\">\n\n[click](javascript:window.__pwned=4)\n\n![beacon](https://beacon.invalid/b.png)",
+    "proof": "**Setup.** Checkout at commit 3f2a9c1, no live deployment.\n\n**Steps.**\n1. From the repository root, run:\n```bash\npython3 deliverables/harnesses/VG-002_harness.py\n```\n2. The harness sends a quoted term.\n\n**Observed output.**\n```text\nVIGILO_RESULT: VULNERABLE\n```\n\n**Limitations.** A local database replaced the real one.\n\n**Harness: harnesses/VG-002_harness.py**\n\n```python\nprint(\"VIGILO_RESULT: VULNERABLE\")\n```",
+    "remediation": "Bind the search term as a parameter."
+   }
+  },
+  {
+   "id": "VG-004",
+   "title": "Search sort order not validated",
+   "source": "code",
+   "category": "injection",
+   "severity": "high",
+   "confidence": "potential",
+   "proof": "partial",
+   "possible_false_positive": false,
+   "in_report": true,
+   "cwe": "",
+   "location": "app/search.py:50",
+   "description": "",
+   "evidence": "",
+   "legitimate_reason": "",
+   "combines": [],
+   "attack_path": [],
+   "entry_point": "",
+   "data_flow": "",
+   "preconditions": [],
+   "proof_summary": "",
+   "proof_input": "",
+   "rationale": "",
+   "note": "",
+   "conditional_on": [],
+   "reachability": "",
+   "package": "",
+   "fixed_version": "",
+   "cves": "",
+   "manifest": "",
+   "references": [],
+   "fix_status": "",
+   "fix_method": "",
+   "has_fix": false,
+   "proof_script": "",
+   "patches": [],
+   "hardening": false,
+   "member_of": "VG-002",
+   "members": [],
+   "demonstrated_by": [],
+   "partial_by": [
+    "VG-004"
+   ],
+   "writeup": {}
+  },
+  {
+   "id": "SCA-VULN-001",
+   "title": "Template injection in an example library",
+   "source": "dependency",
+   "category": "supply chain",
+   "severity": "info",
+   "confidence": "potential",
+   "proof": "",
+   "possible_false_positive": false,
+   "in_report": true,
+   "cwe": "",
+   "location": "",
+   "description": "",
+   "evidence": "",
+   "legitimate_reason": "",
+   "combines": [],
+   "attack_path": [],
+   "entry_point": "",
+   "data_flow": "",
+   "preconditions": [],
+   "proof_summary": "",
+   "proof_input": "",
+   "rationale": "",
+   "note": "",
+   "conditional_on": [],
+   "reachability": "never called",
+   "package": "org.example:example-templates 1.2.0",
+   "fixed_version": "1.4.0",
+   "cves": "CVE-2026-1",
+   "manifest": "requirements.txt",
+   "references": [
+    "https://example.org/advisory"
+   ],
+   "fix_status": "",
+   "fix_method": "",
+   "has_fix": false,
+   "proof_script": "",
+   "patches": [],
+   "hardening": true,
+   "member_of": "",
+   "members": [],
+   "demonstrated_by": [],
+   "partial_by": [],
+   "writeup": {}
+  }
+ ],
+ "fixes": {
+  "patches": 2,
+  "findings_covered": 3,
+  "verified": 1,
+  "incomplete": 0,
+  "not_verified": 1
+ },
+ "proof_scripts": 1,
+ "report_markdown": "# Comprehensive Security Assessment Report\n\n**Models:** example-provider/example-model\n**Target:** Code-only analysis\n**Commit:** `3f2a9c1d8e7b6a5f4c3d2e1f0a9b8c7d6e5f4a3b`\n\n## Executive Summary\n\nThis assessment examined the bookshop API. It produced 4 canonical findings in total.\n\nThe report contains 3 unique findings: 0 Critical, 1 High and 2 Medium.\n\nThe main risk is unvalidated search input.\n\nPrioritize parameterised queries.\n\n## Findings Overview\n\n### All Findings\n\n| # | ID | Category | Severity | Title | Status | Notes | Fix |\n|---|----|----------|----------|-------|--------|-------|-----|\n| 1 | VG-002 (+VG-004) | Injection | High | Search input reaches SQL | Confirmed (harness) | | patch |\n\n## Systemic Root Causes\n\nTwo patterns.\n\n### Root Cause 1: User input is not validated\n\n**Affected findings:** VG-002, VG-004 (2 findings)\n\nQueries are built from strings.\n\n**Remediation:** Use parameterised queries.\n\n## Authentication Vulnerabilities\n\n### VG-002: Search input reaches SQL\n\n**Severity:** High\n**Status:** Confirmed (harness)\n**Preconditions:** Search endpoint enabled\n\n**Description.** The search term is concatenated.\n\n**Exploitation.** Send a search term with a quote.\n\n#### How this was proven: VG-002\n\n1. **Setup.** Checkout at commit 3f2a9c1, no live deployment.\n2. **Steps.**\n1. From the repository root, run:\n```bash\npython3 deliverables/harnesses/VG-002_harness.py\n```\n2. The harness sends a quoted term.\n3. **Observed output.**\n```text\nVIGILO_RESULT: VULNERABLE\n```\n4. **Limitations.** A local database replaced the real one.\n\n<details><summary>Harness: harnesses/VG-002_harness.py</summary>\n\n```python\nprint(\"VIGILO_RESULT: VULNERABLE\")\n```\n\n</details>\n\n#### Remediation: VG-002\n\n**Fix:** patch: patches/VG-002.patch \u2014 **Verification:** not verified\nBind the search term as a parameter.\n\n## Coverage\n",
+ "remediation_markdown": "Assessment says the assessment stage ran.\n",
+ "summary": {
+  "scope": [
+   "This assessment examined the bookshop API."
+  ],
+  "risks": [
+   "The main risk is unvalidated search input."
+  ],
+  "priorities": [
+   "Prioritize parameterised queries."
+  ]
+ },
+ "root_causes": [
+  {
+   "title": "User input is not validated",
+   "affected": [
+    "VG-002",
+    "VG-004"
+   ],
+   "description": "Queries are built from strings.",
+   "remediation": "Use parameterised queries."
+  }
+ ],
+ "models": [
+  "example-provider/example-model"
+ ],
+ "live_target": "",
+ "exists": true,
+ "meta": {
+  "name": "Bookshelf API (demo)",
+  "commit": "3f2a9c1d8e7b6a5f4c3d2e1f0a9b8c7d6e5f4a3b",
+  "source": "Uploaded archive",
+  "finished_at": "2026-11-26T09:48:00+00:00",
+  "context": {
+   "description": "A demo bookshop API.",
+   "focus": "Search\nOrders"
+  }
+ }
+}

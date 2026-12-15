@@ -34,6 +34,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # Not subject to the repetition rule: verification is meant to repeat, and these
 # change state the ledger cannot see (definitions, sessions).
 EXEMPT_PREFIXES = ("verify.", "tool.compose", "tool.define", "auth.login")
+# Actions whose answer is computed from what the run has recorded so far (written
+# analysers over the traffic, route consolidation over the endpoint inventory): the
+# same call can legitimately answer differently later, so only an UNPRODUCTIVE repeat
+# of them is refused. Everything else asks the target the same question again.
+RECOMPUTED_PREFIXES = ("tool.", "discovery.routes")
+# Parameters that tune how long a tool waits, not what it asks: two actions that
+# differ only in them are the same action.
+COSMETIC_PARAMS = frozenset({"wait_ms"})
 STREAK_WARN = 3
 CAP_LIST = 6
 
@@ -49,10 +57,30 @@ class Step:
     error: str
 
 
+def _canonical(value: Any) -> Any:
+    """Parameters with URLs written one way: ``https://h/`` and ``https://h:443/``
+    are the same page, and a model alternates between them freely."""
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items() if k not in COSMETIC_PARAMS}
+    if isinstance(value, list):
+        return [_canonical(v) for v in value]
+    if isinstance(value, str) and value.startswith(("http://", "https://")):
+        from urllib.parse import urlsplit
+
+        from src.greybox_web.graph import url_keys
+        keys = url_keys(value)
+        if keys is not None:
+            parts = urlsplit(value)        # query and #/hash-route are kept
+            return (keys.endpoint + (f"?{parts.query}" if parts.query else "")
+                    + (f"#{parts.fragment}" if parts.fragment else ""))
+    return value
+
+
 def signature(tool: str, params: Any) -> str:
-    """Identity of an action: the tool and its exact parameters."""
+    """Identity of an action: the tool and its parameters (URLs canonicalised,
+    waiting knobs ignored)."""
     try:
-        p = json.dumps(params or {}, sort_keys=True, default=str)
+        p = json.dumps(_canonical(params or {}), sort_keys=True, default=str)
     except (TypeError, ValueError):
         p = str(params)
     return f"{tool}|{p}"[:2000]
@@ -136,6 +164,12 @@ def refusal(steps: list[Step], tool: str, params: Any) -> tuple[str, str] | None
                 f"{tool} with these exact parameters already ran and produced no new "
                 "information; change the method or the input (see the loaded skill's "
                 "alternatives)")
+    if not tool.startswith(RECOMPUTED_PREFIXES) and any(s.status == "done" for s in same):
+        # It succeeded and its result is in the knowledge already: asking the target
+        # the identical question again returns the same answer.
+        return ("no_new_information",
+                f"{tool} with these exact parameters already ran successfully; its "
+                "result is in the knowledge. Use it, or change the method or the input")
     failures = [s for s in same if s.status == "failed"]
     if len(failures) >= 2:
         return ("repeated_failure",

@@ -120,8 +120,15 @@ async def test_note_addressed_with_node_and_events(client, user_token, session_m
 
     g = await _graph(client, user_token, slow_run)
     node = next(n for n in g["nodes"] if n["id"] == hint["node_id"])
-    assert node["kind"] == "hint" and node["status"] == "open"
-    assert node["data"]["result"] == "delivered to the agent; awaiting its reply"
+    # delivered, not done: the node stays open until a reply settles it (the
+    # agent may already have answered by now; then a reply exists)
+    replied = [e for e in await _events(session_maker, slow_run) if e.kind == "hint.replied"]
+    assert node["kind"] == "hint"
+    if node["status"] == "open":
+        assert node["data"]["result"] == "delivered to the agent; awaiting its reply"
+    else:
+        assert node["status"] == "addressed" and replied, node
+        assert node["data"]["result"].startswith("answered by the ")
     assert node["label"] == "the admin area is out of our remit"
     assert node["data"]["action"] == "note"
     assert node["data"]["created_by_name"] == hint["created_by_name"]

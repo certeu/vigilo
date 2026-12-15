@@ -44,6 +44,24 @@ class TestInvitations:
                                   json={"token": token, "password": "longenough1"})
         assert again.status_code == 400
 
+    async def test_admin_gets_link_of_pending_invite(self, client, admin_token, user_token):
+        # The email may never arrive: the admin can fetch the link and hand it over.
+        h = {"Authorization": f"Bearer {admin_token}"}
+        created = (await client.post("/invitations", headers=h,
+                                     json={"email": "late@example.com", "role": "user"})).json()
+        url = f"/invitations/{created['id']}/link"
+        assert (await client.get(url, headers={"Authorization": f"Bearer {user_token}"})
+                ).status_code == 403
+        resp = await client.get(url, headers=h)
+        assert resp.status_code == 200, resp.text
+        link = resp.json()["accept_url"]
+        assert link == created["accept_url"]          # same token: a sent link still works
+        token = link.split("token=", 1)[1]
+        assert (await client.post("/auth/accept-invite",
+                                  json={"token": token, "password": "longenough1"})
+                ).status_code == 200
+        assert (await client.get(url, headers=h)).status_code == 404   # accepted: gone
+
     async def test_reject_bad_token(self, client):
         bad = await client.post("/auth/accept-invite",
                                 json={"token": "nope", "password": "longenough1"})

@@ -156,6 +156,16 @@ def url_keys(url: str) -> UrlKeys | None:
     return UrlKeys(host_key, service, service + path, path, scheme, port)
 
 
+# Query parameters a framework adds on its own, not inputs the application reads:
+# Next.js stamps every client-side navigation with ``?_rsc=<cache key>``. As
+# parameter assets they only lure injection checks into testing a cache key.
+FRAMEWORK_PARAMS = frozenset({"_rsc", "__nextDataReq"})
+
+
+def is_framework_param(location: str, name: str) -> bool:
+    return location == "query" and name in FRAMEWORK_PARAMS
+
+
 def param_key(endpoint_key: str, location: str, name: str) -> str:
     return f"{endpoint_key}#{location}:{name}"
 
