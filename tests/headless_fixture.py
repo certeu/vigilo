@@ -67,8 +67,11 @@ async def run_agent(agent_name: str, input: ActivityInput) -> dict:
                 activity.heartbeat("working")
                 await asyncio.sleep(0.5)
     elif actor == "prover":
+        (deliverables / "harnesses").mkdir(exist_ok=True)
+        (deliverables / "harnesses" / "VG-001_harness.py").write_text(
+            "print('VIGILO_RESULT: VULNERABLE')\n", encoding="utf-8")
         ledger.record("verdict", {"finding_id": "VG-001", "verdict": "confirmed", "summary": "Harness confirmed.",
-                                  "harness_path": "deliverables/harness/vg001.py"}, actor=agent_name)
+                                  "harness_path": "deliverables/harnesses/VG-001_harness.py"}, actor=agent_name)
         ledger.record("verdict", {"finding_id": "VG-003", "verdict": "refuted",
                                   "summary": "The path is normalised."}, actor=agent_name)
     elif actor == "reviewer":

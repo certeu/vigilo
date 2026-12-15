@@ -35,6 +35,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -62,6 +63,8 @@ PLACEHOLDER_KEY = "vigilo-headless-placeholder"
 MAX_FINDINGS = 500
 MAX_TEXT = 20_000
 MAX_EVIDENCE = 16_000
+MAX_HARNESS = 32_000
+HARNESS_DIRNAME = "harnesses"
 MAX_LIST_ITEMS = 50
 
 # Temporal ApplicationError types the engine raises; anything else is reported as "other".
@@ -525,6 +528,7 @@ def normalise_finding(kind: str, entry: dict[str, Any], annotations: dict[str, A
         } if note else None,
         "group_id": _text(note.get("group_id"), 100),
         "evidence": _evidence(deliverables, entry.get("evidence_ref"), fid),
+        "harness": _harness(deliverables, entry.get("harness_path")),
         "duplicates": [],
         "_include": note.get("include_in_report", True) is not False,
     }
@@ -589,18 +593,59 @@ def _evidence(deliverables: Path, ref: Any, finding_id: str) -> str | None:
     """The finding's evidence write-up, read only from deliverables/evidence/."""
     from src.pipeline.ledger import EVIDENCE_DIRNAME
 
-    base = (deliverables / EVIDENCE_DIRNAME).resolve()
     name = Path(ref).name if isinstance(ref, str) and ref else f"{re.sub(r'[^A-Za-z0-9_.-]', '_', finding_id)}.md"
-    path = base / name
-    try:
-        if path.is_symlink() or not path.is_file() or path.resolve().parent != base:
-            return None
-        with path.open("rb") as handle:
-            data = handle.read(MAX_EVIDENCE + 1)
-    except OSError:
+    data = _read_deliverable(deliverables, EVIDENCE_DIRNAME, name, MAX_EVIDENCE)
+    if data is None:
         return None
     text = data[:MAX_EVIDENCE].decode("utf-8", errors="replace")
     return text + ("\n[truncated]" if len(data) > MAX_EVIDENCE else "")
+
+
+def _harness(deliverables: Path, ref: Any) -> dict[str, Any] | None:
+    """The prover's harness script (``harness_path``), read only from deliverables/harnesses/."""
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    name = Path(ref.strip()).name
+    data = _read_deliverable(deliverables, HARNESS_DIRNAME, name, MAX_HARNESS)
+    if data is None:
+        return None
+    suffix = Path(name).suffix.lstrip(".").lower()
+    return {
+        "name": _text(name, 200),
+        "language": suffix if re.fullmatch(r"[a-z0-9+]{1,10}", suffix) else None,
+        "code": data[:MAX_HARNESS].decode("utf-8", errors="replace"),
+        "truncated": len(data) > MAX_HARNESS,
+    }
+
+
+def _read_deliverable(deliverables: Path, dirname: str, name: str, limit: int) -> bytes | None:
+    """Up to ``limit + 1`` bytes of a regular file directly in ``deliverables/<dirname>/``.
+
+    ``deliverables`` itself is a link the workflow creates to the run's output folder (it removes whatever
+    the source had there first). The agents write the folders inside it, so neither ``<dirname>`` nor the
+    file may be a link: the checks use lstat and the opened descriptor, not resolved paths.
+    """
+    if name in ("", ".", ".."):
+        return None
+    try:
+        folder = deliverables.resolve() / dirname
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            return None
+        fd = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks, remaining = [], limit + 1
+        while remaining > 0 and (chunk := os.read(fd, min(remaining, 65536))):
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def _severity(value: Any) -> str:

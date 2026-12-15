@@ -35,7 +35,7 @@ are valid:
 | Field | Content |
 | --- | --- |
 | `status`, `reason`, `error` | `completed`, `partial` (`time_limit`) or `failed`. A failure carries the workflow's error type and stage, both from a fixed allowlist. |
-| `findings` | The findings in the report, sorted by severity. Each has an id, kind, category, title, severity (and the original severity if the critic changed it), confidence, proof status and verdict, file and line, CWE, entry point, source and sink, witness, preconditions, attack path, chain components, the critic's review (`possible_false_positive`, `conditional_on`, `framing_correction`, reachability, rationale), up to 16 KB of evidence from `deliverables/evidence/`, and the ids it absorbed as duplicates. |
+| `findings` | The findings in the report, sorted by severity. Each has an id, kind, category, title, severity (and the original severity if the critic changed it), confidence, proof status and verdict, file and line, CWE, entry point, source and sink, witness, preconditions, attack path, chain components, the critic's review (`possible_false_positive`, `conditional_on`, `framing_correction`, reachability, rationale), up to 16 KB of evidence from `deliverables/evidence/`, the prover's harness script as `harness` (`name`, `language`, `code` up to 32 KB, `truncated`; read only from `deliverables/harnesses/`), and the ids it absorbed as duplicates. |
 | `excluded` | Findings left out, with the reason: `suppressed_by_verdict`, `excluded_by_review` or `duplicate` (with `duplicate_of`). |
 | `reviewed`, `coverage` | Whether the critic ran. Leads total and open, findings total, outcomes. |
 | `usage`, `duration_ms` | Agent runs, turns and tokens as Vigilo recorded them. |

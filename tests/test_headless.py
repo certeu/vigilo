@@ -88,6 +88,45 @@ class TestFoldFindings:
         assert by_id["VG-002"]["evidence"] is None  # ../secret.md resolves to evidence/secret.md: absent
         assert by_id["VG-003"]["evidence"] is None  # symlink refused
 
+    def test_evidence_folder_must_not_be_a_link(self, tmp_path: Path) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "VG-001.md").write_text("secret", encoding="utf-8")
+        output = tmp_path / "output"
+        output.mkdir()
+        (output / "evidence").symlink_to(outside)
+        # The workflow links deliverables/ to its output folder: that link is followed, the one inside is not.
+        deliverables = tmp_path / "deliverables"
+        deliverables.symlink_to(output)
+        findings, _ = headless.fold_findings(_index(_entry("VG-001")), {}, deliverables)
+        assert findings[0]["evidence"] is None
+        (output / "evidence").unlink()
+        (output / "evidence").mkdir()
+        (output / "evidence" / "VG-001.md").write_text("proof", encoding="utf-8")
+        findings, _ = headless.fold_findings(_index(_entry("VG-001")), {}, deliverables)
+        assert findings[0]["evidence"] == "proof"
+
+    def test_harness_code_is_included_from_the_harness_directory_only(self, tmp_path: Path) -> None:
+        harnesses = tmp_path / "harnesses"
+        harnesses.mkdir()
+        (harnesses / "vg001.py").write_text("print('VIGILO_RESULT: VULNERABLE')\n", encoding="utf-8")
+        (harnesses / "big.sh").write_text("x" * (headless.MAX_HARNESS + 5), encoding="utf-8")
+        (tmp_path / "secret.py").write_text("secret", encoding="utf-8")
+        (harnesses / "link.py").symlink_to(tmp_path / "secret.py")
+        os.mkfifo(harnesses / "fifo.py")
+        index = _index(_entry("VG-001", harness_path="deliverables/harnesses/vg001.py"),
+                       _entry("VG-002", harness_path="harnesses/big.sh"),
+                       _entry("VG-003", harness_path="harnesses/link.py"),
+                       _entry("VG-004", harness_path="../secret.py"),
+                       _entry("VG-005", harness_path="harnesses/fifo.py"),
+                       _entry("VG-006"))
+        by_id = {f["id"]: f for f in headless.fold_findings(index, {}, tmp_path)[0]}
+        assert by_id["VG-001"]["harness"] == {"name": "vg001.py", "language": "py",
+                                              "code": "print('VIGILO_RESULT: VULNERABLE')\n", "truncated": False}
+        big = by_id["VG-002"]["harness"]
+        assert (big["language"], big["truncated"], len(big["code"])) == ("sh", True, headless.MAX_HARNESS)
+        assert [by_id[fid]["harness"] for fid in ("VG-003", "VG-004", "VG-005", "VG-006")] == [None] * 4
+
     def test_entries_without_identifier_are_ignored(self, tmp_path: Path) -> None:
         findings, excluded = headless.fold_findings({"by_type": {"x": [{"title": "no id"}, "junk"]}}, {}, tmp_path)
         assert findings == [] and excluded == []
@@ -216,6 +255,8 @@ def test_workflow_completes_with_reviewed_findings(tmp_path: Path) -> None:
     assert top["file"] == "app.py" and top["line"] == 3 and top["cwe"] == "CWE-89"
     assert top["duplicates"] == ["VG-002"]
     assert "harness returned every row" in top["evidence"]
+    assert top["harness"] == {"name": "VG-001_harness.py", "language": "py",
+                              "code": "print('VIGILO_RESULT: VULNERABLE')\n", "truncated": False}
     assert {(e["id"], e["reason"]) for e in result["excluded"]} == {
         ("VG-002", "duplicate"), ("VG-003", "suppressed_by_verdict")}
     assert result["coverage"]["leads_total"] == 1
