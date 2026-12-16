@@ -25,12 +25,14 @@ async def upsert_run_metrics(session: AsyncSession, run: Run) -> RunMetrics | No
     from src.webapi.models import Job
     job = await session.get(Job, run.job_id)
     repository_id = job.repository_id if job else run.job_id
-    # Did this scan include supply-chain analysis? (only the 'full' preset does)
+    # Did this scan include supply-chain analysis? (only the 'full' preset does) The
+    # run's own stages: its job may have been edited since.
     sca_scanned = False
-    if job is not None:
+    preset = run.stage_preset or (job.stage_preset if job is not None else None)
+    if preset is not None:
         try:
             from src.types.stages import stages_for_preset
-            sca_scanned = stages_for_preset(job.stage_preset).run_sca
+            sca_scanned = stages_for_preset(preset).run_sca
         except Exception:
             sca_scanned = False
 

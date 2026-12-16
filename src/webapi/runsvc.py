@@ -66,6 +66,9 @@ async def create_and_maybe_start(
         id=run_id, job_id=job.id, triggered_by=triggered_by, trigger_type=trigger_type,
         status=RUN_QUEUED, session_id=session_id, task_queue=task_queue,
         data_dir=data_dir, gitlab_mr_iid=gitlab_mr_iid,
+        # The run's own copy of the job's scan settings (see job_as_of_run).
+        stage_preset=job.stage_preset, target_url=job.target_url,
+        target_credential_id=job.target_credential_id,
     )
     session.add(run)
     await session.commit()
