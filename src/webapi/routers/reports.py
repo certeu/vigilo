@@ -146,7 +146,9 @@ async def _repo_of(run: Run, session: AsyncSession) -> Repository | None:
 
 
 def _source_label(repo: Repository | None) -> str:
-    return "GitLab repository" if repo and repo.source_type == "gitlab" else "Uploaded archive"
+    from src.services.forges import get_forge
+    forge = get_forge(repo.source_type) if repo else None
+    return f"{forge.label} repository" if forge else "Uploaded archive"
 
 
 async def _report_page(run: Run, session: AsyncSession) -> tuple[dict, dict, str] | None:
