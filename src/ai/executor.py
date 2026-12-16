@@ -10,6 +10,7 @@ based on the VIGILO_EXECUTOR environment variable.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -73,6 +74,43 @@ def _kill_group(proc) -> None:
             proc.kill()
         except ProcessLookupError:
             pass
+
+
+async def _write_prompt(stdin, prompt: str) -> None:
+    try:
+        stdin.write(prompt.encode("utf-8"))
+        await stdin.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # the CLI exited before reading it; its exit is reported
+    finally:
+        stdin.close()
+
+
+def send_prompt(proc, prompt: str) -> asyncio.Task | None:
+    """Start handing the prompt to the CLI on stdin; returns the writing task.
+
+    Not as an argument: a process's arguments are readable by every user on the
+    host (``ps``, ``/proc/<pid>/cmdline``), and the prompt can carry a run secret,
+    such as the session cookie in the login instructions.
+
+    The prompt is written in the background while the caller reads stdout, so a
+    prompt larger than the pipe buffer can neither deadlock against the CLI's
+    output nor bypass the idle timeout when the CLI does not read it. Pass the
+    task to :func:`stop_prompt` when done."""
+    stdin = getattr(proc, "stdin", None)
+    if stdin is None:
+        return None
+    return asyncio.create_task(_write_prompt(stdin, prompt))
+
+
+async def stop_prompt(task: asyncio.Task | None) -> None:
+    """Cancel an unfinished prompt write (the CLI is being reaped) and await it."""
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
 
 
 async def _reap(proc) -> None:

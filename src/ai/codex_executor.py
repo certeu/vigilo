@@ -49,6 +49,8 @@ from src.ai.executor import (
     _parse_stream_line,
     _write_error_log,
     echo,
+    send_prompt,
+    stop_prompt,
 )
 from src.audit.redact import redact
 
@@ -201,7 +203,7 @@ async def execute(
         "--json",
         "--skip-git-repo-check",
         "--dangerously-bypass-approvals-and-sandbox",
-        prompt,
+        "-",  # read the prompt from stdin (send_prompt), not from the arguments
     ]
 
     env_status = {
@@ -220,7 +222,7 @@ async def execute(
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
@@ -249,6 +251,7 @@ async def execute(
     )
     idle_elapsed = 0.0
 
+    feeder = send_prompt(proc, prompt)
     try:
         assert proc.stdout is not None
         while True:
@@ -385,6 +388,7 @@ async def execute(
         return_code = await proc.wait()
     finally:
         await _reap(proc)
+        await stop_prompt(feeder)
 
     duration_ms = int((time.monotonic() - start) * 1000)
     result_text = "\n".join(text_chunks) if text_chunks else None
