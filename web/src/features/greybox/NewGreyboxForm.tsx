@@ -52,7 +52,7 @@ function deriveFromUrl(raw: string): Pick<ScopePolicy, "allowed_hosts" | "allowe
   }
 }
 
-type FieldKey = "name" | "description" | "base_url" | "scope" | "limits" | "checks" | "credential_id" | "account_ids" | "egress_proxy_id" | "model_backend" | "model";
+type FieldKey = "name" | "description" | "base_url" | "success_url" | "success_text_regex" | "scope" | "limits" | "checks" | "credential_id" | "account_ids" | "egress_proxy_id" | "model_backend" | "model";
 
 export const NO_MODEL_MESSAGE = "No AI model configured — set the model variables in .env; see deploy/config-reference.md";
 
@@ -148,6 +148,8 @@ export function NewGreyboxForm({ config, initial }: { config: GreyboxConfig; ini
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [baseUrl, setBaseUrl] = useState(initial?.base_url ?? "");
+  const [successUrl, setSuccessUrl] = useState(initial?.success_url ?? "");
+  const [successTextRegex, setSuccessTextRegex] = useState(initial?.success_text_regex ?? "");
   const [scope, setScope] = useState<ScopePolicy>(initial?.scope ?? EMPTY_SCOPE);
   // Hosts/schemes/ports follow the base URL until the user edits one of them.
   const [scopeLinked, setScopeLinked] = useState(!editing);
@@ -227,6 +229,8 @@ export function NewGreyboxForm({ config, initial }: { config: GreyboxConfig; ini
       name: name.trim(),
       description: description.trim() || null,
       base_url: baseUrl.trim(),
+      success_url: successUrl.trim() || null,
+      success_text_regex: successTextRegex.trim() || null,
       scope: mode === "network" ? { ...scope, network } : (({ network: _n, ...rest }) => rest)(scope),
       limits,
       assessment_mode: mode,
@@ -238,7 +242,7 @@ export function NewGreyboxForm({ config, initial }: { config: GreyboxConfig; ini
       ...(proxies && proxies.length > 0 ? { egress_proxy_id: proxyId || null } : {}),
       ...(agentBackends.length > 0 ? { model_backend: modelBackend || null, model: model || null } : {}),
     }),
-    [name, description, baseUrl, scope, limits, checks, checksTouched, editing, credentialId, accountIds, accountsTouched, proxies, proxyId, modelBackend, model, agentBackends.length, mode, network],
+    [name, description, baseUrl, successUrl, successTextRegex, scope, limits, checks, checksTouched, editing, credentialId, accountIds, accountsTouched, proxies, proxyId, modelBackend, model, agentBackends.length, mode, network],
   );
 
   // Debounced server-side validation: the scope summary shown before saving is the
@@ -284,7 +288,7 @@ export function NewGreyboxForm({ config, initial }: { config: GreyboxConfig; ini
     submitted || touched.has(k) ? grouped : {};
   const fieldErr = (k: FieldKey) => errorsFor(visible(k), k);
 
-  const ADV_KEYS: FieldKey[] = ["scope", "limits", "checks", "credential_id", "account_ids", "egress_proxy_id", "description"];
+  const ADV_KEYS: FieldKey[] = ["scope", "limits", "checks", "credential_id", "account_ids", "egress_proxy_id", "description", "success_url", "success_text_regex"];
   const advErrorOpen = ADV_KEYS.some((k) => Object.keys(visible(k)).some((g) => g === k || g.startsWith(`${k}.`)));
 
   async function submit(e: FormEvent, start: boolean) {
@@ -417,7 +421,7 @@ export function NewGreyboxForm({ config, initial }: { config: GreyboxConfig; ini
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
-          <label htmlFor={`${ids}-cred`} className="mb-1 block text-sm text-slate">Authentication</label>
+          <label htmlFor={`${ids}-cred`} className="mb-1 block text-sm text-slate">Existing session cookie (optional)</label>
           <select
             id={`${ids}-cred`}
             className="field"
@@ -425,13 +429,13 @@ export function NewGreyboxForm({ config, initial }: { config: GreyboxConfig; ini
             onChange={(e) => { setCredentialId(e.target.value); touch("credential_id"); }}
             aria-describedby={`${ids}-cred-hint ${ids}-cred-err`}
           >
-            <option value="">None: test unauthenticated</option>
+            <option value="">No existing session cookie</option>
             {(cookies ?? []).map((c) => (
               <option key={c.id} value={c.id}>Cookie: {c.label}</option>
             ))}
           </select>
           <p id={`${ids}-cred-hint`} className="mt-1 text-xs text-slate">
-            {cookies && cookies.length === 0 ? "You have no session-cookie credentials yet. " : "Session cookie sent only to in-scope hosts. "}
+            {cookies && cookies.length === 0 ? "You have no session-cookie credentials yet. Selected test accounts below can still sign in. " : "Session cookie sent only to in-scope hosts. "}
             <Link to="/settings/credentials" className="text-accent hover:underline">Manage credentials</Link>
           </p>
           <FieldError id={`${ids}-cred-err`} messages={fieldErr("credential_id")} />
@@ -485,6 +489,33 @@ export function NewGreyboxForm({ config, initial }: { config: GreyboxConfig; ini
         }} />
         <FieldError id={`${ids}-acct-err`} messages={fieldErr("account_ids")} />
       </fieldset>
+
+      {mode === "web" && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor={`${ids}-success-url`} className="mb-1 block text-sm text-slate">Successful login URL (optional)</label>
+            <input id={`${ids}-success-url`} className="field mono" value={successUrl}
+              maxLength={500} placeholder="/thorns/dashboard"
+              onChange={(e) => { setSuccessUrl(e.target.value); touch("success_url"); }}
+              aria-describedby={`${ids}-success-url-hint ${ids}-success-url-err`} />
+            <p id={`${ids}-success-url-hint`} className="mt-1 text-xs text-slate">
+              Page to check after login and use as a session check during scans. A relative path is allowed.
+            </p>
+            <FieldError id={`${ids}-success-url-err`} messages={fieldErr("success_url")} />
+          </div>
+          <div>
+            <label htmlFor={`${ids}-success-regex`} className="mb-1 block text-sm text-slate">Expected page text regex (optional)</label>
+            <input id={`${ids}-success-regex`} className="field mono" value={successTextRegex}
+              maxLength={200} placeholder="Welcome|Dashboard"
+              onChange={(e) => { setSuccessTextRegex(e.target.value); touch("success_text_regex"); }}
+              aria-describedby={`${ids}-success-regex-hint ${ids}-success-regex-err`} />
+            <p id={`${ids}-success-regex-hint`} className="mt-1 text-xs text-slate">
+              Matched against visible text on that page. Requires a successful login URL.
+            </p>
+            <FieldError id={`${ids}-success-regex-err`} messages={fieldErr("success_text_regex")} />
+          </div>
+        </div>
+      )}
 
       {proxies && proxies.length > 0 && (() => {
         const choices = proxyChoices(baseUrl, proxies, proxyId);
