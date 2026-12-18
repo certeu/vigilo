@@ -17,11 +17,34 @@ describe("job stages", () => {
     expect(stagesLabel(scaOnly)).toBe("Findings + supply-chain analysis");
   });
 
-  it("shows a custom selection with its switches", () => {
+  it("names a custom selection closed, without calling it custom", () => {
     const html = renderToString(createElement(StagePicker, { id: "p", value: scaOnly, onChange: () => {} }));
-    expect(html).toMatch(/<option value="custom" selected="">Custom<\/option>/);
-    expect(html).toMatch(/id="p-run_sca" checked=""/);
-    expect(html).not.toMatch(/id="p-run_integrity" checked=""/);
+    expect(html).toMatch(/id="p"[^>]*aria-expanded="false"/);
+    expect(html).toContain("Findings + supply-chain analysis");
+    expect(html).not.toContain("Custom");
+    // Closed, the switches are not rendered.
+    expect(html).not.toContain('id="p-run_sca"');
+  });
+
+  it("opens to the presets and the switches, each with a tooltip", () => {
+    const html = renderToString(createElement(StagePicker, { id: "p", value: scaOnly, onChange: () => {}, defaultOpen: true }));
+    expect(html).toMatch(/id="p"[^>]*aria-expanded="true"/);
+    // No preset matches, so none is pressed.
+    expect(html).not.toContain('aria-pressed="true"');
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Full<\/button>/);
+    expect(html).toContain("Findings always run. Add:");
+    expect(html).toMatch(/id="p-run_sca"[^>]*checked=""/);
+    expect(html).not.toMatch(/id="p-run_integrity"[^>]*checked=""/);
+    // The description sits in a tooltip the checkbox and the info button point to.
+    expect(html).toMatch(/id="p-run_integrity"[^>]*aria-describedby="p-run_integrity-hint"/);
+    expect(html).toMatch(/id="p-run_integrity-hint" role="tooltip"[^>]*>Backdoors and suspicious code\.<\/span>/);
+    expect(html).not.toContain("(backdoors");
+  });
+
+  it("marks the preset a selection matches", () => {
+    const html = renderToString(createElement(StagePicker, {
+      id: "p", value: { ...none, run_remediation: true }, onChange: () => {}, defaultOpen: true }));
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Findings \+ patches<\/button>/);
   });
 
   it("works out a run's rail steps from its stages", () => {

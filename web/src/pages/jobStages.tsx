@@ -1,17 +1,20 @@
 // The optional pipeline stages of a job, switched one by one. The presets are
 // shortcuts that set the switches; a selection that matches none is "custom".
+import { useEffect, useId, useRef, useState } from "react";
+import { ChevronDownIcon, InformationCircleIcon } from "@heroicons/react/24/outline";
 import type { Job, Run, Stages, TraceRailConfig } from "../api/client";
 
 export const STAGE_SWITCHES: { key: keyof Stages; label: string; hint: string }[] = [
-  { key: "run_sca", label: "Supply-chain analysis", hint: "dependencies and known vulnerable packages" },
-  { key: "run_integrity", label: "Integrity analysis", hint: "backdoors and suspicious code" },
-  { key: "run_remediation", label: "Patches", hint: "fix branches and patches for the findings" },
+  { key: "run_sca", label: "Supply-chain analysis", hint: "Dependencies and known vulnerable packages." },
+  { key: "run_integrity", label: "Integrity analysis", hint: "Backdoors and suspicious code." },
+  { key: "run_remediation", label: "Patches", hint: "Fix branches and patches for the findings." },
 ];
 
-export const PRESETS: { value: string; label: string; stages: Stages }[] = [
-  { value: "vuln", label: "Findings", stages: { run_sca: false, run_integrity: false, run_remediation: false } },
-  { value: "vuln_patch", label: "Findings + patches", stages: { run_sca: false, run_integrity: false, run_remediation: true } },
-  { value: "full", label: "Full (adds supply-chain and integrity analysis)", stages: { run_sca: true, run_integrity: true, run_remediation: true } },
+// ``short`` names the preset on its button in the picker, where the stages are listed below.
+export const PRESETS: { value: string; label: string; short: string; stages: Stages }[] = [
+  { value: "vuln", label: "Findings", short: "Findings", stages: { run_sca: false, run_integrity: false, run_remediation: false } },
+  { value: "vuln_patch", label: "Findings + patches", short: "Findings + patches", stages: { run_sca: false, run_integrity: false, run_remediation: true } },
+  { value: "full", label: "Full (adds supply-chain and integrity analysis)", short: "Full", stages: { run_sca: true, run_integrity: true, run_remediation: true } },
 ];
 
 const same = (a: Stages, b: Stages) =>
@@ -48,39 +51,125 @@ export function stepsForStages(rail: TraceRailConfig, stages: Stages | null | un
   return rail.presets[preset] ?? rail.presets.full ?? [];
 }
 
-export function StagePicker({ id, value, onChange }: { id: string; value: Stages; onChange: (s: Stages) => void }) {
+/** The Stages field: closed, it names what the job runs; open, it offers the presets as
+ *  shortcuts and the optional stages as switches, each explained in a tooltip. */
+export function StagePicker({ id, value, onChange, defaultOpen = false }: {
+  id: string;
+  value: Stages;
+  onChange: (s: Stages) => void;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const labelId = useId();
+  const panelId = useId();
   const preset = presetOf(value);
+
+  // Close on a click outside; Escape (handled below) and Tab out of the panel close it too.
+  // Capture phase: the Edit drawer stops mousedown from bubbling past its panel.
+  useEffect(() => {
+    if (!open) return;
+    function onDown(e: MouseEvent) {
+      if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
+    }
+    document.addEventListener("mousedown", onDown, true);
+    return () => document.removeEventListener("mousedown", onDown, true);
+  }, [open]);
+
   return (
-    <div>
-      <label htmlFor={id} className="mb-1 block text-sm text-slate">Stages</label>
-      <select
+    <div
+      ref={root}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          // Only the picker closes, not a drawer around it.
+          e.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+      onBlur={(e) => {
+        if (open && !root.current?.contains(e.relatedTarget as Node | null) && e.relatedTarget) setOpen(false);
+      }}
+    >
+      <span id={labelId} className="mb-1 block text-sm text-slate">Stages</span>
+      <button
+        ref={trigger}
+        type="button"
         id={id}
-        className="field"
-        value={preset}
-        onChange={(e) => {
-          const p = PRESETS.find((x) => x.value === e.target.value);
-          if (p) onChange(p.stages);
-        }}
+        className="field flex items-center justify-between gap-2 text-left"
+        aria-labelledby={`${labelId} ${id}`}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        onClick={() => setOpen((v) => !v)}
       >
-        {PRESETS.map((p) => (
-          <option key={p.value} value={p.value}>{p.label}</option>
-        ))}
-        {preset === "custom" && <option value="custom">Custom</option>}
-      </select>
-      <div className="mt-2 grid gap-1">
-        {STAGE_SWITCHES.map((s) => (
-          <label key={s.key} className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              id={`${id}-${s.key}`}
-              checked={value[s.key]}
-              onChange={(e) => onChange({ ...value, [s.key]: e.target.checked })}
-            />
-            {s.label}
-            <span className="text-xs text-slate">({s.hint})</span>
-          </label>
-        ))}
-      </div>
+        <span>{stagesLabel(value)}</span>
+        <ChevronDownIcon className={`h-4 w-4 shrink-0 text-slate transition ${open ? "rotate-180" : ""}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <div
+          id={panelId}
+          role="group"
+          aria-labelledby={labelId}
+          className="absolute left-0 right-0 z-20 mt-1 rounded-md border border-line bg-surface p-3 shadow-card"
+        >
+          <p className="text-xs font-medium uppercase tracking-wide text-slate">Presets</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {PRESETS.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                aria-pressed={preset === p.value}
+                className={`rounded-full border px-2.5 py-0.5 text-xs transition ${
+                  preset === p.value ? "border-accent bg-accent text-white" : "border-line text-ink hover:bg-canvas"
+                }`}
+                onClick={() => onChange(p.stages)}
+              >
+                {p.short}
+              </button>
+            ))}
+          </div>
+          <p className="mt-3 border-t border-line pt-3 text-xs font-medium uppercase tracking-wide text-slate">
+            Findings always run. Add:
+          </p>
+          <div className="mt-1 grid gap-0.5">
+            {STAGE_SWITCHES.map((s) => {
+              const hintId = `${id}-${s.key}-hint`;
+              return (
+                <div key={s.key} className="flex items-center justify-between gap-2 rounded px-1 py-1 hover:bg-canvas">
+                  <label className="flex flex-1 items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      id={`${id}-${s.key}`}
+                      checked={value[s.key]}
+                      aria-describedby={hintId}
+                      onChange={(e) => onChange({ ...value, [s.key]: e.target.checked })}
+                    />
+                    {s.label}
+                  </label>
+                  <span className="group relative">
+                    <button
+                      type="button"
+                      className="rounded-full text-slate hover:text-accent focus:text-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                      aria-label={`About ${s.label}`}
+                      aria-describedby={hintId}
+                    >
+                      <InformationCircleIcon className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    {/* The padding bridges the gap to the icon, so the pointer can move onto the tooltip. */}
+                    <span className="absolute bottom-full right-0 z-30 hidden w-56 pb-1 group-focus-within:block group-hover:block">
+                      <span id={hintId} role="tooltip" className="block rounded bg-ink px-2 py-1 text-xs text-white">
+                        {s.hint}
+                      </span>
+                    </span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

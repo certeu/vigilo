@@ -35,15 +35,14 @@ describe("job editing", () => {
     expect(html).toContain('value="nightly"');
     expect(html).toContain('value="https://app.example/start"');
     expect(html).toMatch(/<option value="c1" selected="">staging session<\/option>/);
-    expect(html).toMatch(/<option value="vuln_patch" selected="">/);
+    expect(html).toMatch(/id="edit-job-preset"[^>]*>.*Findings \+ patches<\/span>/);
   });
 
   it("starts from the job's preset when an older API sends no stages", () => {
     const old = { ...job, stage_preset: "full", stages: undefined } as unknown as Job;
     const html = renderToString(createElement(MemoryRouter, null,
       createElement(EditJobDrawer, { job: old, repoName: "acme-api", cookies, isOwner: true, onClose: () => {}, onSaved: () => {} })));
-    expect(html).toMatch(/id="edit-job-preset-run_sca" checked=""/);
-    expect(html).toMatch(/<option value="full" selected="">/);
+    expect(html).toMatch(/id="edit-job-preset"[^>]*>.*Full \(adds supply-chain and integrity analysis\)<\/span>/);
   });
 
   it("offers someone else's job only the owner's cookie or none", () => {
