@@ -21,11 +21,12 @@ describe("checkImages", () => {
     ]);
   });
 
-  it("rejects files over 5 MB and empty files", () => {
+  it("rejects files over 3.75 MB (the API limit) and empty files", () => {
+    expect(MAX_IMAGE_BYTES).toBe(3_750_000);
     const ok = f("ok.png", "image/png", MAX_IMAGE_BYTES);
     const r = checkImages(0, [f("big.png", "image/png", MAX_IMAGE_BYTES + 1), ok, f("zero.png", "image/png", 0)]);
     expect(r.accepted).toEqual([ok]);
-    expect(r.errors).toEqual(["“big.png” is larger than 5 MB.", "“zero.png” is empty."]);
+    expect(r.errors).toEqual(["“big.png” is larger than 3.75 MB.", "“zero.png” is empty."]);
   });
 
   it("stops at 4 images per message, counting the draft", () => {

@@ -373,7 +373,7 @@ function Composer({
             disabled={busy || full}
             className="rounded-md p-1.5 text-slate transition hover:bg-canvas hover:text-ink disabled:opacity-40"
             aria-label="Attach images"
-            title={full ? `Up to ${MAX_IMAGES} images per message` : "Attach images (PNG, JPEG, WebP, GIF · up to 5 MB)"}
+            title={full ? `Up to ${MAX_IMAGES} images per message` : "Attach images (PNG, JPEG, WebP, GIF · up to 3.75 MB)"}
           >
             <PaperClipIcon className="h-5 w-5" aria-hidden="true" />
           </button>

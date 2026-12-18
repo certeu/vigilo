@@ -4,7 +4,7 @@
 /** Types the API accepts (it sniffs magic bytes; this is only the early, friendly check). */
 export const IMAGE_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 /** Same limit as the API's MAX_ATTACHMENT_BYTES. */
-export const MAX_IMAGE_BYTES = 5_000_000;
+export const MAX_IMAGE_BYTES = 3_750_000;
 /** Images per message. */
 export const MAX_IMAGES = 4;
 /** `accept` attribute of the file picker. */
@@ -26,7 +26,7 @@ const label = (f: FileLike) => (f.name ? `“${f.name}”` : "This file");
 
 /**
  * Split `incoming` into files to attach and messages for the rest, given `already`
- * images in the draft: wrong type, over 5 MB, or past the 4-image limit.
+ * images in the draft: wrong type, over 3.75 MB, or past the 4-image limit.
  */
 export function checkImages<F extends FileLike>(already: number, incoming: readonly F[]): ImageCheck<F> {
   const accepted: F[] = [];
@@ -36,7 +36,7 @@ export function checkImages<F extends FileLike>(already: number, incoming: reado
     if (!IMAGE_TYPES.includes(f.type.toLowerCase())) {
       errors.push(`${label(f)} can't be attached — only PNG, JPEG, WebP or GIF images.`);
     } else if (f.size > MAX_IMAGE_BYTES) {
-      errors.push(`${label(f)} is larger than 5 MB.`);
+      errors.push(`${label(f)} is larger than 3.75 MB.`);
     } else if (f.size === 0) {
       errors.push(`${label(f)} is empty.`);
     } else if (already + accepted.length >= MAX_IMAGES) {

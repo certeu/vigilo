@@ -107,9 +107,14 @@ applied — reason*.
 
 - **Accepted:** PNG, JPEG, WebP and GIF, recognised from the file's magic bytes (the
   browser's content type and the extension are ignored); SVG and anything else is
-  refused (415). Up to 5 MB each, at most 4 per message, at most 20 uploads per analyst
-  per run per 10 minutes. A message may consist of images alone. Uploads must declare
-  their length (a chunked body gets 411).
+  refused (415). Up to 3.75 MB each (Anthropic refuses images over 5 MiB once
+  base64-encoded), at most 4 per message, at most 20 uploads per analyst per run per
+  10 minutes, and at most 8 uploaded-but-unsent images per analyst and run (an unsent
+  upload is removed after an hour). Uploads of one analyst on one run are handled one
+  at a time, so parallel requests cannot slip past these limits; the request holds no
+  database connection while the body arrives. Uploads must declare their length (a
+  chunked body gets 411). A message may consist of images alone, but it cannot be sent
+  to the agents: they only read text.
 - **Flow:** `POST /runs/{id}/attachments` (multipart field `file`) returns an
   attachment id; `POST /runs/{id}/messages` with `attachment_ids` binds the analyst's
   own, unused uploads of that run to the message in the same transaction (anything else:

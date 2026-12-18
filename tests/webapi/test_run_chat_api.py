@@ -551,7 +551,7 @@ async def test_upload_rejects_other_types(client, user_token, data) -> None:
 
 async def test_upload_size_limits(client, user_token, monkeypatch) -> None:
     run = await _start_run(client, user_token)
-    assert chat_router.MAX_ATTACHMENT_BYTES == 5_000_000
+    assert chat_router.MAX_ATTACHMENT_BYTES == 3_750_000
     assert (await _upload(client, user_token, run["id"], b"")).status_code == 422
     monkeypatch.setattr(chat_router, "MAX_ATTACHMENT_BYTES", 100)
     assert (await _upload(client, user_token, run["id"], PNG + b"\x00" * 60)).status_code == 201
@@ -575,7 +575,8 @@ async def test_upload_filename_is_display_only_and_sanitised(client, user_token)
     assert chat_router._header_filename('a"b\\c;d\u00e9.png') == "a_b_c_d_.png"
 
 
-async def test_upload_rate_limited(client, user_token, session_maker) -> None:
+async def test_upload_rate_limited(client, user_token, session_maker, monkeypatch) -> None:
+    monkeypatch.setattr(chat_router, "MAX_UNSENT_UPLOADS", 100)  # the window limit alone
     run = await _start_run(client, user_token)
     for _ in range(chat_router.UPLOADS_PER_WINDOW):
         assert (await _upload(client, user_token, run["id"], PNG)).status_code == 201
@@ -723,3 +724,87 @@ async def test_upload_without_a_content_length_is_refused(client, user_token) ->
                           headers={**H(user_token),
                                    "Content-Type": f"multipart/form-data; boundary={boundary}"})
     assert r.status_code == 411
+
+
+async def test_upload_does_not_hold_a_db_connection_while_reading_the_body(
+        client, user_token, engine, monkeypatch) -> None:
+    """A slow client sends up to 5 MB: the request must not pin a pooled connection
+    meanwhile (a few slow uploads would exhaust the pool for the whole API)."""
+    from starlette.requests import Request
+    seen: list[int] = []
+    original = Request.form
+
+    def _form(self, *a, **kw):
+        seen.append(engine.pool.checkedout())
+        return original(self, *a, **kw)
+    monkeypatch.setattr(Request, "form", _form)
+    run = await _start_run(client, user_token)
+    assert (await _upload(client, user_token, run["id"], PNG)).status_code == 201
+    assert seen == [0]
+
+
+async def test_concurrent_uploads_cannot_pass_the_rate_limit(client, user_token,
+                                                             monkeypatch) -> None:
+    """The limit counts stored rows: uploads racing through it at once all saw the
+    old count. They are serialised per analyst and run."""
+    import time
+    monkeypatch.setattr(chat_router, "UPLOADS_PER_WINDOW", 2)
+    real_store = chat_router._store_attachment
+
+    def _slow_store(*a):
+        time.sleep(0.05)
+        return real_store(*a)
+    monkeypatch.setattr(chat_router, "_store_attachment", _slow_store)
+    run = await _start_run(client, user_token)
+    codes = [r.status_code for r in await asyncio.gather(
+        *(_upload(client, user_token, run["id"], PNG) for _ in range(5)))]
+    assert sorted(codes) == [201, 201, 429, 429, 429]
+
+
+async def test_unsent_uploads_are_capped_and_expire(client, user_token,
+                                                    session_maker) -> None:
+    """Images uploaded but never sent cannot pile up: at most MAX_UNSENT_UPLOADS per
+    analyst and run, and an unsent upload older than UNSENT_UPLOAD_TTL is removed."""
+    from src.webapi.models import RunMessageAttachment
+    run = await _start_run(client, user_token)
+    ids = [(await _att(client, user_token, run["id"]))["id"]
+           for _ in range(chat_router.MAX_UNSENT_UPLOADS)]
+    r = await _upload(client, user_token, run["id"], PNG)
+    assert r.status_code == 429
+    assert r.json() == {"detail": chat_router.TOO_MANY_UNSENT}
+    # Sending frees the slots.
+    assert (await client.post(f"/runs/{run['id']}/messages", headers=H(user_token), json={
+        "text": "look", "attachment_ids": ids[:2]})).status_code == 202
+    await _settle()
+    assert (await _upload(client, user_token, run["id"], PNG)).status_code == 201
+    # An old unsent upload is swept (row and file) by the next upload.
+    old = ids[2]
+    async with session_maker() as s:
+        row = await s.get(RunMessageAttachment, uuid.UUID(old))
+        row.created_at = datetime.now(timezone.utc) - chat_router.UNSENT_UPLOAD_TTL - timedelta(minutes=1)
+        await s.commit()
+    assert (await _upload(client, user_token, run["id"], PNG)).status_code == 201
+    async with session_maker() as s:
+        assert await s.get(RunMessageAttachment, uuid.UUID(old)) is None
+    assert not os.path.exists(_att_path(run["id"], old))
+
+
+async def test_image_only_message_cannot_be_sent_to_the_agents(client, user_token,
+                                                               monkeypatch) -> None:
+    """The agents see text only: an image-only message whose answer failed is not
+    offered as "send anyway", and forcing it is refused (it would be an empty
+    direction the workflow silently drops)."""
+    async def _boom(*a, **kw):
+        raise responder.ChatUnavailable("down")
+    monkeypatch.setattr(responder, "answer", _boom)
+    run = await _start_run(client, user_token)
+    a = await _att(client, user_token, run["id"])
+    r = await client.post(f"/runs/{run['id']}/messages", headers=H(user_token),
+                          json={"text": "", "attachment_ids": [a["id"]]})
+    assert r.status_code == 202
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["status"] == "failed" and m["suggest_send"] is False
+    r = await client.post(f"/runs/{run['id']}/messages/{m['id']}/direction", headers=H(user_token))
+    assert r.status_code == 422
+    assert r.json() == {"detail": chat_router.NEEDS_TEXT}

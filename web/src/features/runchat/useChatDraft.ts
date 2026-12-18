@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { chatErrorMessage, runChatApi, uploadErrorMessage } from "./api";
 import { canSubmit, checkImages } from "./attachments";
+import { afterSend } from "./draftState";
 import { MESSAGE_MAX } from "./chatModel";
 import type { RunAttachment, RunMessage } from "./types";
 
@@ -48,6 +49,8 @@ export function useChatDraft(
   const [phase, setPhase] = useState<DraftPhase>(null);
   const imagesRef = useRef(images);
   imagesRef.current = images;
+  const textRef = useRef(text);
+  textRef.current = text;
 
   // Free the thumbnails' blob URLs when the composer goes away.
   useEffect(() => () => imagesRef.current.forEach((i) => URL.revokeObjectURL(i.previewUrl)), []);
@@ -78,6 +81,7 @@ export function useChatDraft(
     setError(null);
     setNotices([]);
     const draft = imagesRef.current;
+    const sentText = text.trim();
     const ids: string[] = [];
     try {
       if (draft.some((i) => !i.uploaded)) setPhase("uploading");
@@ -97,7 +101,7 @@ export function useChatDraft(
       }
       setPhase("sending");
       try {
-        await send(text.trim(), ids);
+        await send(sentText, ids);
       } catch (err) {
         // An attachment the server no longer accepts (expired, used): upload again next time.
         if (err instanceof ApiError && err.status === 422 && ids.length)
@@ -105,9 +109,12 @@ export function useChatDraft(
         setError(chatErrorMessage(err));
         return false;
       }
-      draft.forEach((i) => URL.revokeObjectURL(i.previewUrl));
-      setImages([]);
-      setText("");
+      // Only what was sent leaves the draft: an image pasted or text typed while the
+      // upload ran stays for the next message.
+      const left = afterSend(imagesRef.current, draft, textRef.current, sentText);
+      left.revoke.forEach((i) => URL.revokeObjectURL(i.previewUrl));
+      setImages(left.images);
+      setText(left.text);
       return true;
     } finally {
       setPhase(null);

@@ -21,13 +21,14 @@ import os
 import tempfile
 import unicodedata
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.audit.redact import redact
@@ -59,13 +60,21 @@ ANSWER_DEADLINE_S = 4 * responder.TIMEOUT_S
 STALE_PENDING = timedelta(seconds=ANSWER_DEADLINE_S + 60)
 LOST_ANSWER = "The answer was lost (the API restarted); ask again or send it to the agents"
 
-MAX_ATTACHMENT_BYTES = 5_000_000
+# Anthropic refuses an image whose base64 form exceeds 5 MiB: 3.75 MB raw is 5.0 MB
+# encoded, under that limit for every backend.
+MAX_ATTACHMENT_BYTES = 3_750_000
 UPLOADS_PER_WINDOW = 20  # per analyst per run
 UPLOAD_WINDOW = timedelta(minutes=10)
+# Uploaded but not (yet) sent with a message: bounded per analyst and run, and swept
+# after a while, so uploads cannot fill the disk.
+MAX_UNSENT_UPLOADS = 8
+UNSENT_UPLOAD_TTL = timedelta(hours=1)
+TOO_MANY_UNSENT = "Send or remove the images already attached first"
+NEEDS_TEXT = "Add a few words: the agents only read text, not images"
 MAX_FILENAME = 120
 BAD_IMAGE_TYPE = "Only PNG, JPEG, WebP or GIF images can be attached"
 BAD_ATTACHMENT = "Unknown or already used attachment"
-TOO_LARGE = "Images are limited to 5 MB"
+TOO_LARGE = "Images are limited to 3.75 MB"
 ONE_FILE = "Send one image in the multipart field 'file'"
 # Multipart framing around one file part: a declared body larger than the image
 # limit plus this is refused before it is parsed.
@@ -216,6 +225,50 @@ def _load_images(atts: list[RunMessageAttachment]) -> tuple[responder.ChatImage,
     return tuple(out)
 
 
+_UPLOAD_LOCKS: "weakref.WeakValueDictionary[tuple[uuid.UUID, uuid.UUID], asyncio.Lock]" = (
+    weakref.WeakValueDictionary())
+
+
+def _upload_lock(user_id: uuid.UUID, run_id: uuid.UUID) -> asyncio.Lock:
+    """One lock per analyst and run, dropped once no upload holds or awaits it."""
+    lock = _UPLOAD_LOCKS.get((user_id, run_id))
+    if lock is None:
+        lock = _UPLOAD_LOCKS[(user_id, run_id)] = asyncio.Lock()
+    return lock
+
+
+async def _upload_refusal(session: AsyncSession, run_id: uuid.UUID,
+                          user_id: uuid.UUID) -> JSONResponse | None:
+    """Sweep this analyst's stale unsent uploads, then apply the upload limits."""
+    now = datetime.now(timezone.utc)
+    mine_unsent = (RunMessageAttachment.run_id == run_id,
+                   RunMessageAttachment.created_by == user_id,
+                   RunMessageAttachment.message_id.is_(None))
+    stale = list(await session.scalars(
+        select(RunMessageAttachment.id).where(
+            *mine_unsent, RunMessageAttachment.created_at < now - UNSENT_UPLOAD_TTL)))
+    if stale:
+        await session.execute(delete(RunMessageAttachment).where(
+            RunMessageAttachment.id.in_(stale), RunMessageAttachment.message_id.is_(None)))
+        await session.commit()
+        for att_id in stale:
+            await asyncio.to_thread(_remove_attachment, run_id, att_id)
+    recent = await session.scalar(
+        select(func.count()).select_from(RunMessageAttachment)
+        .where(RunMessageAttachment.run_id == run_id,
+               RunMessageAttachment.created_by == user_id,
+               RunMessageAttachment.created_at >= now - UPLOAD_WINDOW))
+    if (recent or 0) >= UPLOADS_PER_WINDOW:
+        return JSONResponse(
+            status_code=429, headers={"Retry-After": "600"},
+            content={"detail": f"At most {UPLOADS_PER_WINDOW} images per 10 minutes"})
+    unsent = await session.scalar(
+        select(func.count()).select_from(RunMessageAttachment).where(*mine_unsent))
+    if (unsent or 0) >= MAX_UNSENT_UPLOADS:
+        return JSONResponse(status_code=429, content={"detail": TOO_MANY_UNSENT})
+    return None
+
+
 @router.post("/runs/{run_id}/attachments", response_model=RunAttachmentRead,
              status_code=status.HTTP_201_CREATED)
 async def upload_attachment(
@@ -235,46 +288,44 @@ async def upload_attachment(
         raise HTTPException(status_code=411, detail="The upload must declare its length")
     if int(declared) > MAX_ATTACHMENT_BYTES + _MULTIPART_SLACK:
         raise HTTPException(status_code=413, detail=TOO_LARGE)
-    since = datetime.now(timezone.utc) - UPLOAD_WINDOW
-    recent = await session.scalar(
-        select(func.count()).select_from(RunMessageAttachment)
-        .where(RunMessageAttachment.run_id == run_id,
-               RunMessageAttachment.created_by == user.id,
-               RunMessageAttachment.created_at >= since)
-    )
-    if (recent or 0) >= UPLOADS_PER_WINDOW:
-        return JSONResponse(
-            status_code=429, headers={"Retry-After": "600"},
-            content={"detail": f"At most {UPLOADS_PER_WINDOW} images per 10 minutes"},
-        )
-    try:
-        form = await request.form(max_files=1, max_fields=1)
-    except Exception:  # malformed multipart, or more than one part
-        raise HTTPException(status_code=422, detail=ONE_FILE) from None
-    try:
-        upload = form.get("file")
-        if not isinstance(upload, UploadFile):
-            raise HTTPException(status_code=422, detail=ONE_FILE)
-        data = await upload.read(MAX_ATTACHMENT_BYTES + 1)  # never more than the cap + 1
-        filename = display_filename(upload.filename)
-    finally:
-        await form.close()
-    if not data:
-        raise HTTPException(status_code=422, detail="The image is empty")
-    if len(data) > MAX_ATTACHMENT_BYTES:
-        raise HTTPException(status_code=413, detail=TOO_LARGE)
-    content_type = sniff_image(data)
-    if content_type is None:
-        raise HTTPException(status_code=415, detail=BAD_IMAGE_TYPE)
-    att = RunMessageAttachment(id=uuid.uuid4(), run_id=run_id, created_by=user.id,
-                               filename=filename, content_type=content_type, size=len(data))
-    await asyncio.to_thread(_store_attachment, run_id, att.id, data)
-    try:
-        session.add(att)
-        await session.commit()
-    except BaseException:
-        await asyncio.to_thread(_remove_attachment, run_id, att.id)
-        raise
+    # Checks, body read and insert run under one lock per analyst and run: the limits
+    # count stored rows, so uploads racing through them would all see the old count.
+    # (Per API process; with several processes the bound is per process.)
+    uid = user.id  # the rollback below expires the ORM objects of this session
+    async with _upload_lock(uid, run_id):
+        refusal = await _upload_refusal(session, run_id, uid)
+        # No connection is held while a (possibly slow) client sends the body.
+        await session.rollback()
+        if refusal is not None:
+            return refusal
+        try:
+            form = await request.form(max_files=1, max_fields=1)
+        except Exception:  # malformed multipart, or more than one part
+            raise HTTPException(status_code=422, detail=ONE_FILE) from None
+        try:
+            upload = form.get("file")
+            if not isinstance(upload, UploadFile):
+                raise HTTPException(status_code=422, detail=ONE_FILE)
+            data = await upload.read(MAX_ATTACHMENT_BYTES + 1)  # never more than the cap + 1
+            filename = display_filename(upload.filename)
+        finally:
+            await form.close()
+        if not data:
+            raise HTTPException(status_code=422, detail="The image is empty")
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise HTTPException(status_code=413, detail=TOO_LARGE)
+        content_type = sniff_image(data)
+        if content_type is None:
+            raise HTTPException(status_code=415, detail=BAD_IMAGE_TYPE)
+        att = RunMessageAttachment(id=uuid.uuid4(), run_id=run_id, created_by=uid,
+                                   filename=filename, content_type=content_type, size=len(data))
+        await asyncio.to_thread(_store_attachment, run_id, att.id, data)
+        try:
+            session.add(att)
+            await session.commit()
+        except BaseException:
+            await asyncio.to_thread(_remove_attachment, run_id, att.id)
+            raise
     await session.refresh(att)
     return RunAttachmentRead.from_model(att)
 
@@ -303,7 +354,7 @@ async def read_attachment(
 
 def _suggest_send(m: RunMessage, status: str, viewer: uuid.UUID | None) -> bool:
     # Only the author may forward their own words to the agents.
-    if m.direction or m.created_by != viewer:
+    if m.direction or m.created_by != viewer or not m.text.strip():
         return False
     return status == "failed" or (status == "replied" and responder.looks_like_request(m.text))
 
@@ -409,6 +460,8 @@ async def send_anyway(
         raise HTTPException(status_code=403, detail="Only the author of a message can send it to the agents")
     if msg.direction:
         raise HTTPException(status_code=409, detail="This message was already sent to the agents")
+    if not msg.text.strip():
+        raise HTTPException(status_code=422, detail=NEEDS_TEXT)
     if msg.status == "pending" and not _lost(msg, datetime.now(timezone.utc)):
         raise HTTPException(status_code=409, detail="The chat agent is still answering this message")
     await _apply_direction(session, engine, run, msg, responder.direction_from_text(msg.text), True)
