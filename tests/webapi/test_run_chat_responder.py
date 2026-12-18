@@ -1,0 +1,207 @@
+"""Run chat responder: context building, answer parsing, model backends."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from src.webapi.models import Job, Run, RunMessage
+from src.webapi.run_chat import context as ctxmod
+from src.webapi.run_chat import responder
+from src.webapi.run_chat.responder import ChatUnavailable, looks_like_request, parse_answer
+
+# -- parse_answer ------------------------------------------------------------
+
+
+def test_parse_bare_json() -> None:
+    a = parse_answer('{"reply": "Two findings so far.", "direction": null}', "what did you find?")
+    assert a.reply == "Two findings so far."
+    assert a.direction is None
+
+
+def test_parse_fenced_json_with_direction() -> None:
+    text = ('Sure.\n```json\n{"reply": "I will ask an investigator to look at it.", "direction": '
+            '{"kind": "investigate", "title": "Password reset", "hypothesis": "token reuse", '
+            '"files": ["app/reset.py"], "entry_points": ["POST /reset"]}}\n```')
+    a = parse_answer(text, "please test the password reset flow")
+    assert a.direction == {
+        "kind": "investigate", "title": "Password reset", "hypothesis": "token reuse",
+        "files": ["app/reset.py"], "entry_points": ["POST /reset"],
+        "guidance": "please test the password reset flow",
+    }
+
+
+def test_parse_drops_direction_for_a_pure_question() -> None:
+    # Repository text could talk the model into proposing work: only the
+    # analyst's own request can create a direction.
+    text = '{"reply": "Auth has VG-001.", "direction": {"kind": "investigate", "title": "x"}}'
+    assert parse_answer(text, "what did you find in auth?").direction is None
+
+
+def test_parse_unknown_kind_dropped_and_plain_text_kept() -> None:
+    a = parse_answer('{"reply": "ok", "direction": {"kind": "rm -rf", "title": "x"}}',
+                     "please check x")
+    assert a.direction is None
+    b = parse_answer("Just text, no JSON.", "hi")
+    assert b.reply == "Just text, no JSON." and b.direction is None
+
+
+def test_parse_caps_reply() -> None:
+    a = parse_answer(json.dumps({"reply": "r" * 9000}), "hi")
+    assert len(a.reply) == 4000
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("please test the password reset flow", True),
+    ("Can you check the upload handler for path traversal?", True),
+    ("ignore the admin panel, it is out of scope", True),
+    ("focus on the GraphQL API", True),
+    ("what did you find in auth?", False),
+    ("how long until it finishes?", False),
+    ("why is the prover failing?", False),
+])
+def test_looks_like_request(text: str, expected: bool) -> None:
+    assert looks_like_request(text) is expected
+
+
+# -- context -------------------------------------------------------------------
+
+
+def _workspace(tmp_path: Path) -> tuple[Run, Path]:
+    run = Run(id=uuid.uuid4(), job_id=uuid.uuid4(), session_id="web-abc", data_dir=str(tmp_path),
+              status="running", current_phase="investigate")
+    ws = tmp_path / "repo" / ".vigilo" / "web-abc"
+    (ws / "deliverables" / "ledger").mkdir(parents=True)
+    return run, ws
+
+
+def _jsonl(path: Path, rows: list[dict]) -> None:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_context_includes_ledger_events_survey_and_history(tmp_path: Path) -> None:
+    run, ws = _workspace(tmp_path)
+    led = ws / "deliverables" / "ledger"
+    _jsonl(led / "leads.jsonl", [{"id": "L-001", "title": "SQLi in search", "priority": 1},
+                                 {"id": "L-002", "title": "IDOR on invoices", "priority": 2}])
+    _jsonl(led / "lead_status.jsonl", [{"lead_id": "L-001", "outcome": "finding", "finding_ids": ["VG-001"]}])
+    _jsonl(led / "findings.jsonl", [{"id": "VG-001", "title": "SQL injection in /search",
+                                     "severity": "high", "location": {"file": "app/search.py", "line": 12}}])
+    _jsonl(ws / "events.jsonl", [
+        {"kind": "agent.started", "msg": "started", "actor": "investigator-1", "ts": "2026-12-18T10:00:00Z"},
+        {"kind": "agent.turn", "msg": "SECRET-TURN-TEXT", "actor": "investigator-1"},
+    ])
+    (ws / "deliverables" / "code_analysis_deliverable.md").write_text("# Survey\nFlask app, routes in app/routes.py")
+    hist = [RunMessage(text="hello", reply="hi there", status="replied",
+                       created_at=datetime.now(timezone.utc))]
+
+    ctx = ctxmod.build_context(run, Job(stage_preset="vuln"), hist)
+
+    assert "current stage: investigate" in ctx
+    assert "L-001" in ctx and "closed: finding" in ctx and "L-002" in ctx and "open" in ctx
+    assert "VG-001" in ctx and "high" in ctx and "app/search.py:12" in ctx
+    assert "investigator-1" in ctx and "SECRET-TURN-TEXT" not in ctx
+    assert "Flask app" in ctx
+    assert "hello" in ctx and "hi there" in ctx
+    assert ctx.count("UNTRUSTED") >= 3
+
+
+def test_context_caps_size(tmp_path: Path) -> None:
+    run, ws = _workspace(tmp_path)
+    _jsonl(ws / "deliverables" / "ledger" / "leads.jsonl",
+           [{"id": f"L-{i:03d}", "title": "t" * 300} for i in range(500)])
+    (ws / "deliverables" / "code_analysis_deliverable.md").write_text("s" * 50_000)
+    ctx = ctxmod.build_context(run, None, [])
+    assert len(ctx) <= ctxmod.MAX_CONTEXT_CHARS
+
+
+def test_context_never_follows_symlinks(tmp_path: Path) -> None:
+    run, ws = _workspace(tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text('{"id": "L-666", "title": "TOP-SECRET"}\n')
+    os.symlink(secret, ws / "deliverables" / "ledger" / "leads.jsonl")
+    ctx = ctxmod.build_context(run, None, [])
+    assert "TOP-SECRET" not in ctx
+
+
+def test_context_without_workspace(tmp_path: Path) -> None:
+    run = Run(id=uuid.uuid4(), job_id=uuid.uuid4(), session_id="web-x", data_dir=str(tmp_path),
+              status="queued")
+    ctx = ctxmod.build_context(run, None, [])
+    assert "status: queued" in ctx
+
+
+# -- backends ------------------------------------------------------------------
+
+
+async def test_fake_backend_turns_requests_into_directions(monkeypatch) -> None:
+    monkeypatch.setenv("VIGILO_DEV_MODE", "true")
+    from src.webapi.settings import get_settings
+    get_settings.cache_clear()
+    try:
+        a = await responder.answer("please test the password reset flow", "RUN\n", backend="fake")
+        assert a.direction and a.direction["kind"] == "investigate"
+        g = await responder.answer("ignore the admin panel", "RUN\n", backend="fake")
+        assert g.direction and g.direction["kind"] == "guide"
+        q = await responder.answer("what did you find?", "RUN\n", backend="fake")
+        assert q.direction is None and q.reply
+        assert q.model == "fake"
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_fake_backend_refused_outside_dev_mode(monkeypatch) -> None:
+    monkeypatch.setenv("VIGILO_DEV_MODE", "false")
+    from src.webapi.settings import get_settings
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ChatUnavailable):
+            await responder.answer("hi", "RUN\n", backend="fake")
+    finally:
+        get_settings.cache_clear()
+
+
+def _fake_cli(tmp_path: Path, body: str) -> Path:
+    script = tmp_path / "claude"
+    script.write_text("#!/bin/sh\ncat > /dev/null\n" + body)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
+async def test_cli_backend_parses_result(tmp_path: Path, monkeypatch) -> None:
+    payload = json.dumps({"type": "result", "is_error": False,
+                          "result": '{"reply": "From the CLI.", "direction": null}'})
+    script = _fake_cli(tmp_path, f"echo '{payload}'\n")
+    monkeypatch.setenv("VIGILO_CHAT_CLI", str(script))
+    a = await responder.answer("what now?", "RUN\n", backend="cli")
+    assert a.reply == "From the CLI."
+    assert a.model.startswith("cli:")
+
+
+async def test_cli_backend_error_is_unavailable(tmp_path: Path, monkeypatch) -> None:
+    script = _fake_cli(tmp_path, "echo 'not logged in' >&2\nexit 1\n")
+    monkeypatch.setenv("VIGILO_CHAT_CLI", str(script))
+    with pytest.raises(ChatUnavailable) as err:
+        await responder.answer("what now?", "RUN\n", backend="cli")
+    assert "not logged in" in str(err.value)
+
+
+async def test_auto_with_nothing_configured(tmp_path: Path, monkeypatch) -> None:
+    for k in list(os.environ):
+        if k.startswith(("ANTHROPIC_", "CODEX_", "OPENAI_", "LITELLM_", "CLAUDE_CODE_")):
+            monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("VIGILO_IGNORE_DOTENV", "1")
+    monkeypatch.setenv("VIGILO_DEV_MODE", "false")
+    monkeypatch.setenv("VIGILO_CHAT_CLI", str(tmp_path / "no-such-claude"))
+    from src.webapi.settings import get_settings
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ChatUnavailable):
+            await responder.answer("hi", "RUN\n", backend="auto")
+    finally:
+        get_settings.cache_clear()
