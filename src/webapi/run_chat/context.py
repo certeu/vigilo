@@ -8,6 +8,8 @@ responder's system prompt tells the model to treat as data.
 from __future__ import annotations
 
 import json
+import os
+import re
 import secrets
 from typing import Any
 
@@ -24,6 +26,10 @@ MAX_OTHERS_CHARS = 3_000
 MAX_CONVO_CHARS = 6_500
 MAX_HISTORY = 20
 MAX_FILE_BYTES = 4_000_000
+# events.jsonl grows with every agent turn (~1.5 KB each): it is streamed, not read
+# from its head, and only its last MAX_EVENTS_SCAN_BYTES are scanned.
+MAX_EVENTS_SCAN_BYTES = 64_000_000
+_KIND_RE = re.compile(rb'"kind":\s*"([^"]{1,64})"')
 
 # Events the chat shows as activity (agent.turn carries model output: left out).
 ACTIVITY_KINDS = frozenset({
@@ -73,9 +79,35 @@ def _cap(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def read_events(run: Any) -> list[dict]:
-    """The run's events (``events.jsonl``), oldest first."""
-    return _jsonl(run, "events.jsonl")
+def read_events(run: Any, kinds: frozenset[str] | None = None) -> list[dict]:
+    """The run's events (``events.jsonl``), oldest first, optionally only ``kinds``.
+
+    The file is streamed from at most its last ``MAX_EVENTS_SCAN_BYTES`` (the partial
+    first line at the cut is skipped): a direction sent late in a long run logs its
+    progress far past any fixed head. Lines of other kinds are skipped before JSON
+    parsing, so the bulky ``agent.turn`` lines cost a regex search, not a parse."""
+    fh = safefs.open_file(run.data_dir, *_ws_parts(run, "events.jsonl"))
+    if fh is None:
+        return []
+    out: list[dict] = []
+    with fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size > MAX_EVENTS_SCAN_BYTES:
+            fh.seek(size - MAX_EVENTS_SCAN_BYTES - 1)
+            if fh.read(1) != b"\n":
+                fh.readline()  # drop the partial line at the cut
+        for line in fh:
+            if kinds is not None:
+                m = _KIND_RE.search(line)
+                if m is None or m.group(1).decode("utf-8", "replace") not in kinds:
+                    continue
+            try:
+                rec = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if isinstance(rec, dict) and (kinds is None or rec.get("kind") in kinds):
+                out.append(rec)
+    return out
 
 
 def ledger_digest(run: Any) -> str:
@@ -101,7 +133,7 @@ def ledger_digest(run: Any) -> str:
 
 
 def activity_digest(run: Any) -> str:
-    rows = [e for e in read_events(run) if e.get("kind") in ACTIVITY_KINDS][-MAX_EVENTS:]
+    rows = read_events(run, ACTIVITY_KINDS)[-MAX_EVENTS:]
     lines = [
         f"{str(e.get('ts', ''))[11:19]} {e.get('kind')} {e.get('stage') or ''} "
         f"{e.get('actor') or ''} {_one_line(e.get('msg'), 200)}".replace("  ", " ")

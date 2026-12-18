@@ -178,13 +178,16 @@ export function unreadCount(messages: readonly RunMessage[], seen: ReadonlySet<s
 }
 
 /**
- * Next poll delay in ms: 1 s while something is moving, 5 s on a live run, null to
- * stop. On a finished run only an unanswered question keeps polling (a direction's
- * progress no longer changes once the run is over).
+ * Next poll delay in ms: 1 s while an answer is pending (answers take seconds), 3 s
+ * while a direction is in progress (an investigation takes minutes), 5 s on a live
+ * run, null to stop. On a finished run only an unanswered question keeps polling (a
+ * direction's progress no longer changes once the run is over).
  */
 export function pollInterval(messages: readonly RunMessage[], terminal: boolean): number | null {
-  if (terminal) return messages.some((m) => m.status === "pending") ? 1000 : null;
-  return messages.some(isInFlight) ? 1000 : 5000;
+  const pending = messages.some((m) => m.status === "pending");
+  if (terminal) return pending ? 1000 : null;
+  if (pending) return 1000;
+  return messages.some(isInFlight) ? 3000 : 5000;
 }
 
 /** Local clock time "14:03" of an ISO time. */

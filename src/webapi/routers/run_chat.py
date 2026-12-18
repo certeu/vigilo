@@ -41,9 +41,13 @@ HISTORY_WINDOW = 200
 NOT_PERMITTED = "only the run owner, job owner or an admin can redirect a run"
 RUN_FINISHED = "the run has finished; directions can only be applied to a running run"
 
+# An answer takes at most responder.TIMEOUT_S; a message pending far longer lost its
+# background task (API restart) and is shown failed, so it can be sent again.
+STALE_PENDING = timedelta(seconds=3 * responder.TIMEOUT_S)
+LOST_ANSWER = "The answer was lost (the API restarted); ask again or send it to the agents"
+
 # Background answers in flight (tests await them; shutdown can cancel them).
 PENDING_TASKS: set[asyncio.Task] = set()
-_direction_locks: dict[uuid.UUID, asyncio.Lock] = {}
 
 
 def get_chat_session_factory():
@@ -66,15 +70,33 @@ async def _messages(session: AsyncSession, run_id: uuid.UUID) -> list[RunMessage
     )).all())
 
 
-def _suggest_send(m: RunMessage) -> bool:
+def _suggest_send(m: RunMessage, status: str) -> bool:
     if m.direction:
         return False
-    return m.status == "failed" or (m.status == "replied" and responder.looks_like_request(m.text))
+    return status == "failed" or (status == "replied" and responder.looks_like_request(m.text))
+
+
+def _lost(m: RunMessage, now: datetime) -> bool:
+    created = m.created_at
+    if created is None:
+        return False
+    if created.tzinfo is None:  # SQLite returns naive UTC
+        created = created.replace(tzinfo=timezone.utc)
+    return m.status == "pending" and now - created > STALE_PENDING
 
 
 def _read(run: Run, msgs: list[RunMessage]) -> list[RunMessageRead]:
+    """Messages with their direction progress (blocking: reads events.jsonl)."""
     progress = direction_progress(run, msgs)
-    return [RunMessageRead.from_model(m, progress.get(str(m.id)), _suggest_send(m)) for m in msgs]
+    now = datetime.now(timezone.utc)
+    out = []
+    for m in msgs:
+        lost = _lost(m, now)
+        status = "failed" if lost else m.status
+        read = RunMessageRead.from_model(m, progress.get(str(m.id)), _suggest_send(m, status))
+        out.append(read.model_copy(update={"status": "failed", "error": LOST_ANSWER})
+                   if lost else read)
+    return out
 
 
 @router.get("/runs/{run_id}/messages", response_model=list[RunMessageRead])
@@ -84,7 +106,8 @@ async def list_messages(
     session: AsyncSession = Depends(get_async_session),
 ) -> list[RunMessageRead]:
     run = await _run_or_404(session, user, run_id)
-    return _read(run, await _messages(session, run_id))
+    msgs = await _messages(session, run_id)
+    return await asyncio.to_thread(_read, run, msgs)
 
 
 @router.post("/runs/{run_id}/messages", response_model=RunMessageRead,
@@ -142,31 +165,20 @@ async def send_anyway(
         raise HTTPException(status_code=409, detail="This message was already sent to the agents")
     await _apply_direction(session, engine, run, msg, responder.direction_from_text(msg.text), True)
     await session.commit()
-    return _read(run, [msg])[0]
+    return (await asyncio.to_thread(_read, run, [msg]))[0]
 
 
-async def _next_direction_id(session: AsyncSession, run_id: uuid.UUID) -> str:
-    rows = (await session.scalars(
-        select(RunMessage.direction).where(RunMessage.run_id == run_id,
-                                           RunMessage.direction.is_not(None))
-    )).all()
-    highest = 0
-    for d in rows:
-        try:
-            highest = max(highest, int(str((d or {}).get("id", "")).removeprefix("OP-")))
-        except ValueError:
-            continue
-    return f"OP-{highest + 1}"
+def direction_id(msg: RunMessage) -> str:
+    """A direction's id, derived from its message: unique without a read-then-write
+    counter that concurrent answers (or API processes) could race on."""
+    return f"OP-{msg.id.hex[:8]}"
 
 
 async def _apply_direction(session: AsyncSession, engine: ExecutionEngine, run: Run,
                            msg: RunMessage, direction: dict, may_control: bool) -> None:
-    """Number the direction, store it on the message and deliver it if allowed."""
-    lock = _direction_locks.setdefault(run.id, asyncio.Lock())
-    async with lock:
-        payload = {"id": await _next_direction_id(session, run.id), **direction}
-        msg.direction = payload
-        await session.flush()
+    """Store the direction on the message and deliver it if allowed."""
+    payload = {"id": direction_id(msg), **direction}
+    msg.direction = payload
     note: str | None = None
     send = getattr(engine, "send_direction", None)
     if not may_control:
@@ -188,6 +200,23 @@ async def _apply_direction(session: AsyncSession, engine: ExecutionEngine, run: 
     msg.direction_note = note[:300] if note else None
 
 
+async def _model_choice(session: AsyncSession, job: Job | None) -> responder.ModelChoice | None:
+    """The run's executor and small model, as its agents get them (admin settings,
+    overridden by the repository); None when nothing is configured."""
+    from src.webapi.engine.common import build_model_overrides
+    from src.webapi.models import AdminConfig, Repository
+
+    try:
+        admin = await session.get(AdminConfig, 1)
+        repo = await session.get(Repository, job.repository_id) if job is not None else None
+    except Exception:  # pragma: no cover - the chat still answers with the defaults
+        logger.warning("run chat: could not load the model settings", exc_info=True)
+        return None
+    overrides = build_model_overrides(admin, repo)
+    executor = overrides.get("executor", "")
+    return responder.ModelChoice(executor, overrides.get("model_small", "")) if executor else None
+
+
 async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
                    may_control: bool) -> None:
     """Answer one message (background task with its own DB session)."""
@@ -206,7 +235,8 @@ async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
                        if m.id != msg.id and m.created_at <= msg.created_at][-HISTORY_WINDOW:]
             context = await asyncio.to_thread(build_context, run, job, history, msg.created_by)
             try:
-                ans = await responder.answer(msg.text, context)
+                ans = await responder.answer(msg.text, context,
+                                             model=await _model_choice(session, job))
             except responder.ChatUnavailable as exc:
                 msg.status = "failed"
                 msg.error = redact(str(exc))[:500]

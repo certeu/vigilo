@@ -105,3 +105,55 @@
   font-family: theme("fontFamily.mono");
   font-size: 0.85em;
 }
+
+/* Chat agent replies (white-box run chat): compact markdown inside a bubble */
+.markdown-chat > * + * {
+  margin-top: 0.4rem;
+}
+.markdown-chat ul {
+  list-style: disc;
+  padding-left: 1.1rem;
+}
+.markdown-chat ol {
+  list-style: decimal;
+  padding-left: 1.2rem;
+}
+.markdown-chat li + li {
+  margin-top: 0.15rem;
+}
+.markdown-chat h1,
+.markdown-chat h2,
+.markdown-chat h3,
+.markdown-chat h4 {
+  font-weight: 600;
+  font-size: 1em;
+}
+.markdown-chat strong {
+  font-weight: 600;
+}
+.markdown-chat code {
+  font-family: theme("fontFamily.mono");
+  font-size: 0.85em;
+  background: theme("colors.canvas");
+  border-radius: 0.25rem;
+  padding: 0 0.25rem;
+}
+.markdown-chat pre {
+  overflow-x: auto;
+  background: theme("colors.canvas");
+  border-radius: 0.375rem;
+  padding: 0.5rem;
+}
+.markdown-chat pre code {
+  padding: 0;
+}
+.markdown-chat table {
+  font-size: 0.9em;
+  border-collapse: collapse;
+}
+.markdown-chat th,
+.markdown-chat td {
+  border: 1px solid theme("colors.line");
+  padding: 0.15rem 0.4rem;
+  text-align: left;
+}

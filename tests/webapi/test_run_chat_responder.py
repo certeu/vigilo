@@ -248,3 +248,92 @@ def test_context_budget_keeps_markers_and_conversation(tmp_path: Path) -> None:
         assert f"<<END {title} " in ctx, title
     convo = ctx.split("CONVERSATION SO FAR")[1]
     assert convo.count("Analyst:") == ctxmod.MAX_HISTORY  # the requester's own last 20
+
+
+# --- events beyond the first megabytes, CLI isolation, configured model -----------------
+
+
+def test_events_after_the_file_head_are_read(tmp_path: Path, monkeypatch) -> None:
+    """A long run's late operator events lie far past any fixed head of events.jsonl."""
+    run, ws = _workspace(tmp_path)
+    monkeypatch.setattr(ctxmod, "MAX_FILE_BYTES", 2_000)
+    turns = [{"kind": "agent.turn", "actor": "investigator-1", "msg": "x" * 300}] * 50
+    _jsonl(ws / "events.jsonl", turns + [
+        {"kind": "agent.started", "actor": "investigator-9", "msg": "investigator-9 started"},
+        {"kind": "operator.finished", "actor": "operator", "msg": "L-009 clean",
+         "data": {"direction_id": "OP-1", "outcome": "clean"}},
+    ])
+    kinds = [e["kind"] for e in ctxmod.read_events(run, kinds=frozenset({"operator.finished"}))]
+    assert kinds == ["operator.finished"]
+    assert "investigator-9 started" in ctxmod.activity_digest(run)
+
+
+def test_events_scan_is_bounded_to_the_tail(tmp_path: Path, monkeypatch) -> None:
+    run, ws = _workspace(tmp_path)
+    monkeypatch.setattr(ctxmod, "MAX_EVENTS_SCAN_BYTES", 3_000)
+    rows = [{"kind": "agent.started", "actor": f"a-{i}", "msg": "m" * 80} for i in range(100)]
+    _jsonl(ws / "events.jsonl", rows)
+    actors = [e["actor"] for e in ctxmod.read_events(run)]
+    assert actors[-1] == "a-99" and "a-0" not in actors
+    assert all(a.startswith("a-") for a in actors)  # no half line parsed at the cut
+
+
+async def test_cli_backend_does_not_load_host_configuration(tmp_path: Path, monkeypatch) -> None:
+    args_file = tmp_path / "args"
+    payload = json.dumps({"type": "result", "is_error": False,
+                          "result": '{"reply": "ok", "direction": null}'})
+    script = _fake_cli(tmp_path, f'for a in "$@"; do echo "[$a]"; done > {args_file}\n'
+                                 f"echo '{payload}'\n")
+    monkeypatch.setenv("VIGILO_CHAT_CLI", str(script))
+    await responder.answer("what now?", "RUN\n", backend="cli")
+    args = args_file.read_text().split("\n")
+    assert "[--strict-mcp-config]" in args and "[--disable-slash-commands]" in args
+    assert args[args.index("[--setting-sources]") + 1] == "[]"
+    assert args[args.index("[--tools]") + 1] == "[]"
+
+
+class _FakeClient:
+    seen: list[dict] = []
+
+    def __init__(self, protocol, **kw) -> None:
+        _FakeClient.seen.append({"protocol": protocol, **kw})
+
+    async def complete(self, system, user, **kw):
+        from types import SimpleNamespace
+        return SimpleNamespace(text='{"reply": "fine", "direction": null}', model="",
+                               structured={"reply": "fine", "direction": None})
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _api_env(monkeypatch, env: dict[str, str]) -> None:
+    from src.greybox_web.exploration import client as client_mod
+    _FakeClient.seen = []
+    monkeypatch.setattr(client_mod, "build_client", _FakeClient)
+    monkeypatch.setattr(responder, "_env", lambda: dict(env))
+
+
+async def test_api_backend_uses_the_configured_executor_and_small_model(monkeypatch) -> None:
+    _api_env(monkeypatch, {"ANTHROPIC_API_KEY": "a", "CODEX_API_KEY": "c",
+                           "CODEX_BASE_URL": "https://gw.example/v1"})
+    a = await responder.answer("what now?", "RUN\n", backend="api",
+                               model=responder.ModelChoice("codex", "gw/gpt-small"))
+    assert _FakeClient.seen[-1]["model"] == "gw/gpt-small"
+    assert _FakeClient.seen[-1]["base_url"] == "https://gw.example/v1"
+    assert a.model == "codex:gw/gpt-small"
+
+
+async def test_api_backend_small_tier_of_the_configured_executor(monkeypatch) -> None:
+    _api_env(monkeypatch, {"ANTHROPIC_API_KEY": "a", "CODEX_API_KEY": "c",
+                           "CODEX_SMALL_MODEL": "gpt-tiny"})
+    a = await responder.answer("what now?", "RUN\n", backend="api",
+                               model=responder.ModelChoice("codex", ""))
+    assert a.model == "codex:gpt-tiny"
+
+
+async def test_api_backend_falls_back_when_configured_one_is_unusable(monkeypatch) -> None:
+    _api_env(monkeypatch, {"ANTHROPIC_API_KEY": "a", "ANTHROPIC_SMALL_MODEL": "haiku-x"})
+    a = await responder.answer("what now?", "RUN\n", backend="api",
+                               model=responder.ModelChoice("codex", "gw/gpt-small"))
+    assert a.model == "claude:haiku-x"

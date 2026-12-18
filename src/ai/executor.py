@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import signal
+import sys
 import time
 import shutil
 
@@ -208,6 +209,19 @@ def get_executor_type(env: Mapping[str, str] | None = None) -> ExecutorType:
     return "claude"
 
 
+def _agent_tools_path() -> dict[str, str]:
+    """``PATH`` with the interpreter's bin directory when the agents' tools
+    (``vigilo-record``, ``save-deliverable``) are installed there but not on ``PATH``
+    (a worker started as ``.venv/bin/python`` without an activated venv). The Docker
+    image links them into /usr/local/bin, so this changes nothing there."""
+    if shutil.which("vigilo-record"):
+        return {}
+    bindir = os.path.dirname(sys.executable)
+    if not os.path.isfile(os.path.join(bindir, "vigilo-record")):
+        return {}
+    return {"PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
+
+
 async def execute(
     prompt: str,
     agent_name: str,
@@ -225,7 +239,7 @@ async def execute(
     executor choice (``VIGILO_EXECUTOR``) and the model-tier variables
     (``ANTHROPIC_*_MODEL`` ...) for this one agent.
     """
-    extra_env = {"VIGILO_AGENT": agent_name, **(extra_env or {})}
+    extra_env = {"VIGILO_AGENT": agent_name, **_agent_tools_path(), **(extra_env or {})}
     executor_type = get_executor_type({**os.environ, **extra_env})
 
     if executor_type == "opencode":

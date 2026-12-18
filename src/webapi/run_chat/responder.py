@@ -101,6 +101,15 @@ class ChatAnswer:
     model: str
 
 
+@dataclass(frozen=True)
+class ModelChoice:
+    """The run's effective executor and small model (Admin → Models & executor,
+    overridden by the repository): the chat answers with what the run's agents use.
+    An empty ``model`` means that executor's own small tier."""
+    executor: str
+    model: str = ""
+
+
 def looks_like_request(text: str) -> bool:
     """Does the analyst's message ask for work (vs. only asking a question)?"""
     if not _REQUEST_RE.search(text or ""):
@@ -199,19 +208,44 @@ def _small_model(backend: str, env: dict[str, str], default: str) -> str:
     return default
 
 
-async def _answer_api(question: str, context: str) -> ChatAnswer:
-    from src.greybox_web.exploration.client import build_client
-    from src.greybox_web.modelsel import FAKE, ModelSelectionError, resolve_model
+def _strip_provider(backend: str, model: str) -> str:
+    """OpenCode names carry a ``litellm/`` prefix the gateway itself does not use."""
+    if backend == "opencode":
+        from src.ai.opencode_executor import LITELLM_PROVIDER_PREFIX
+        prefix = LITELLM_PROVIDER_PREFIX + "/"
+        return model[len(prefix):] if model.startswith(prefix) else model
+    return model
 
-    env = _env()
+
+def _resolve_api_model(env: dict[str, str], choice: ModelChoice | None) -> tuple[str, str, Any]:
+    """(backend, model, credentials): the configured executor and small model when that
+    backend can be called directly, else the API host's default backend (logged)."""
+    from src.greybox_web.modelsel import FAKE, ModelSelectionError, backends, resolve_model
+
+    if choice and choice.executor:
+        b = next((x for x in backends(env, dev_mode=False) if x.id == choice.executor), None)
+        if b is not None and b.available and b.credentials is not None:
+            model = choice.model or _small_model(b.id, env, b.models[0] if b.models else "")
+            return b.id, _strip_provider(b.id, model), b.credentials
+        logger.warning("run chat: configured executor %r cannot be called directly (%s); "
+                       "using the default backend", choice.executor,
+                       b.reason if b is not None else "unknown backend")
     try:
         backend, model, creds = resolve_model(None, env=env, dev_mode=False)
     except ModelSelectionError as exc:
         raise ChatUnavailable(str(exc)) from exc
     if backend == FAKE:  # pragma: no cover - dev_mode=False never offers it
         raise ChatUnavailable("no real model configured")
-    model = _small_model(backend, env, model)
-    client = build_client(creds.protocol, base_url=creds.base_url, api_key=creds.api_key,
+    return backend, _small_model(backend, env, model), creds
+
+
+async def _answer_api(question: str, context: str,
+                      choice: ModelChoice | None = None) -> ChatAnswer:
+    from src.greybox_web.exploration import client as client_mod
+
+    env = _env()
+    backend, model, creds = _resolve_api_model(env, choice)
+    client = client_mod.build_client(creds.protocol, base_url=creds.base_url, api_key=creds.api_key,
                           model=model, timeout_s=TIMEOUT_S)
     try:
         reply = await client.complete(SYSTEM_PROMPT, _user_prompt(question, context),
@@ -237,15 +271,22 @@ def _cli_available() -> bool:
     return bool(shutil.which(b) or (os.path.isfile(b) and os.access(b, os.X_OK)))
 
 
-async def _answer_cli(question: str, context: str) -> ChatAnswer:
+async def _answer_cli(question: str, context: str,
+                      choice: ModelChoice | None = None) -> ChatAnswer:
     from src.ai.claude_executor import resolve_model
 
-    model = resolve_model("small", _env())
+    # The CLI is Claude Code: a configured small model applies only to claude.
+    model = (choice.model if choice and choice.executor == "claude" and choice.model
+             else resolve_model("small", _env()))
     prompt = f"{SYSTEM_PROMPT}\n\n{_user_prompt(question, context)}"
     with tempfile.TemporaryDirectory(prefix="vigilo-chat-") as cwd:
         try:
             proc = await asyncio.create_subprocess_exec(
-                _cli_binary(), "-p", "--model", model, "--tools", "", "--output-format", "json",
+                # No tools, and none of the host's MCP servers, hooks, settings or
+                # slash commands: the prompt carries attacker-influenced workspace text.
+                _cli_binary(), "-p", "--model", model, "--tools", "",
+                "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+                "--output-format", "json",
                 cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -293,8 +334,10 @@ def _answer_fake(question: str, context: str) -> ChatAnswer:
     return ChatAnswer(reply=reply, direction=None, model="fake")
 
 
-async def answer(question: str, context: str, *, backend: str | None = None) -> ChatAnswer:
-    """Answer one analyst message. Raises :class:`ChatUnavailable`."""
+async def answer(question: str, context: str, *, backend: str | None = None,
+                 model: ModelChoice | None = None) -> ChatAnswer:
+    """Answer one analyst message with the run's small model (``model``), falling back
+    to the API host's defaults. Raises :class:`ChatUnavailable`."""
     from src.webapi.settings import get_settings
 
     settings = get_settings()
@@ -304,17 +347,17 @@ async def answer(question: str, context: str, *, backend: str | None = None) -> 
     if choice == "fake":
         return _answer_fake(question, context)
     if choice == "api":
-        return await _answer_api(question, context)
+        return await _answer_api(question, context, model)
     if choice == "cli":
-        return await _answer_cli(question, context)
+        return await _answer_cli(question, context, model)
     errors: list[str] = []
     try:
-        return await _answer_api(question, context)
+        return await _answer_api(question, context, model)
     except ChatUnavailable as exc:
         errors.append(str(exc))
     if _cli_available():
         try:
-            return await _answer_cli(question, context)
+            return await _answer_cli(question, context, model)
         except ChatUnavailable as exc:
             errors.append(str(exc))
     else:

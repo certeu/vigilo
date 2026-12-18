@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { ArrowsPointingInIcon, ArrowsPointingOutIcon, PaperAirplaneIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { chatErrorMessage } from "./api";
 import {
@@ -289,7 +291,12 @@ function ReplyBubble({ item }: { item: Extract<TimelineItem, { kind: "reply" }> 
         {m.replied_at && <> · <time dateTime={m.replied_at}>{clockTime(m.replied_at)}</time></>}
       </p>
       <div className="max-w-full rounded-lg rounded-bl-sm border border-line bg-surface px-3 py-2 text-[13px] text-ink shadow-card">
-        <p className="whitespace-pre-wrap break-words">{item.text}</p>
+        {/* The reply may quote repository text: no images, links shown as plain text. */}
+        <div className="markdown-chat break-words [overflow-wrap:anywhere]">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={["img", "a"]} unwrapDisallowed>
+            {item.text}
+          </ReactMarkdown>
+        </div>
       </div>
     </li>
   );

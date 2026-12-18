@@ -128,3 +128,32 @@ async def test_execute_nonzero_exit_is_failure(monkeypatch, tmp_path):
     )
     assert res.success is False
     assert "boom" in (res.error or "")
+
+
+@pytest.mark.asyncio
+async def test_tool_call_streamed_once_per_item(monkeypatch, tmp_path):
+    """Codex reports a command as item.started, item.updated and item.completed:
+    the run log shows it once."""
+    lines = [
+        b'{"type":"turn.started"}\n',
+        b'{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"ls"}}\n',
+        b'{"type":"item.updated","item":{"id":"item_1","type":"command_execution","command":"ls"}}\n',
+        b'{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"ls",'
+        b'"exit_code":0}}\n',
+        b'{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"pwd"}}\n',
+        b'{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n',
+    ]
+
+    async def fake_exec(*args, **kwargs):
+        return _FakeProc(list(lines), returncode=0)
+
+    monkeypatch.setattr(cx.asyncio, "create_subprocess_exec", fake_exec)
+    seen: list[str] = []
+
+    async def on_stream(name, turn, content):
+        if content.startswith("{") and json.loads(content).get("type") == "tool_use":
+            seen.append(json.loads(content)["input"])
+
+    await cx.execute(prompt="x", agent_name="t", model_tier="large", cwd=str(tmp_path),
+                     on_stream=on_stream)
+    assert seen == ["ls", "pwd"]

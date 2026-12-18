@@ -48,7 +48,7 @@ def direction_progress(run: Any, messages: list[Any]) -> dict[str, DirectionProg
     with_dir = [m for m in messages if m.direction]
     if not with_dir:
         return {}
-    by_direction = _from_events(read_events(run))
+    by_direction = _from_events(read_events(run, frozenset(_STATE_BY_KIND)))
     out: dict[str, DirectionProgress] = {}
     for m in with_dir:
         did = str((m.direction or {}).get("id") or "")

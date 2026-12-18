@@ -94,7 +94,8 @@ describe("progressLabel", () => {
 describe("polling and actions", () => {
   it("polls fast while something moves, slow on a live run, stops when finished", () => {
     expect(pollInterval([msg({ status: "pending" })], false)).toBe(1000);
-    expect(pollInterval([msg({ progress: prog({ state: "investigating" }) })], false)).toBe(1000);
+    expect(pollInterval([msg({ progress: prog({ state: "investigating" }) })], false)).toBe(3000);
+    expect(pollInterval([msg({ status: "pending" }), msg({ progress: prog({ state: "sent" }) })], false)).toBe(1000);
     expect(pollInterval([msg({ progress: prog({ state: "done" }) })], false)).toBe(5000);
     expect(pollInterval([], false)).toBe(5000);
     expect(pollInterval([msg({ progress: prog({ state: "received" }) })], true)).toBeNull();

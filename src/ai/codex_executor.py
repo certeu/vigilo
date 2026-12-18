@@ -232,6 +232,8 @@ async def execute(
 
     turn_count = 0
     text_chunks: list[str] = []
+    # Codex reports one tool call as item.started / .updated / .completed: log it once.
+    shown_items: set[str] = set()
     input_tokens = 0
     output_tokens = 0
     last_error: str | None = None
@@ -324,6 +326,11 @@ async def execute(
                                 json.dumps(block, separators=(",", ":")),
                             )
                 elif item_type in _TOOL_ITEMS:
+                    item_id = str(item.get("id") or "")
+                    if item_id and item_id in shown_items:
+                        continue
+                    if item_id:
+                        shown_items.add(item_id)
                     tool = _TOOL_ITEMS[item_type]
                     if item_type == "mcp_tool_call":
                         tool = item.get("server") or "mcp"
