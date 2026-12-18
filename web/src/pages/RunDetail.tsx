@@ -12,6 +12,7 @@ import { NO_IMAGES, ReportView } from "../features/report/ReportView";
 import { ReportDownload } from "../features/report/ReportDownload";
 import type { ReportViewData } from "../features/report/model";
 import { followLogStream, type LogStreamState } from "./runLogStream";
+import { RunChat } from "../features/runchat/RunChat";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 
@@ -32,7 +33,9 @@ interface LogEntry {
   level?: string;
   kind?: string;
   actor?: string | null;
-  // agent.retrying only
+  stage?: string | null;
+  ts?: string;
+  // agent.retrying (and operator.*, read by the run chat)
   data?: {
     attempt?: number;
     max_attempts?: number | null;
@@ -261,11 +264,14 @@ export function RunDetail() {
           {run.total_cost_usd != null ? ` · $${run.total_cost_usd.toFixed(2)}` : ""}
           {run.commit_sha ? ` · commit ${run.commit_sha.slice(0, 8)}` : ""}
         </span>
-        {!TERMINAL.has(run.status) && (
-          <button className="btn-ghost ml-auto" onClick={() => setConfirmStop(true)}>
-            Cancel
-          </button>
-        )}
+        <div className="ml-auto flex items-center gap-2">
+          {id && <RunChat key={id} runId={id} terminal={TERMINAL.has(run.status)} activity={entries} />}
+          {!TERMINAL.has(run.status) && (
+            <button className="btn-ghost" onClick={() => setConfirmStop(true)}>
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
 
       {confirmStop && (

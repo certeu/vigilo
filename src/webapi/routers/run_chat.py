@@ -66,9 +66,15 @@ async def _messages(session: AsyncSession, run_id: uuid.UUID) -> list[RunMessage
     )).all())
 
 
+def _suggest_send(m: RunMessage) -> bool:
+    if m.direction:
+        return False
+    return m.status == "failed" or (m.status == "replied" and responder.looks_like_request(m.text))
+
+
 def _read(run: Run, msgs: list[RunMessage]) -> list[RunMessageRead]:
     progress = direction_progress(run, msgs)
-    return [RunMessageRead.from_model(m, progress.get(str(m.id))) for m in msgs]
+    return [RunMessageRead.from_model(m, progress.get(str(m.id)), _suggest_send(m)) for m in msgs]
 
 
 @router.get("/runs/{run_id}/messages", response_model=list[RunMessageRead])

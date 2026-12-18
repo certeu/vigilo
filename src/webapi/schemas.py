@@ -400,15 +400,19 @@ class RunMessageRead(BaseModel):
     direction_state: str | None = None
     direction_note: str | None = None
     progress: DirectionProgress | None = None
+    # The UI offers "Send to the agents anyway": the chat agent failed, or the
+    # message reads like a request but did not become a direction.
+    suggest_send: bool = False
 
     @classmethod
-    def from_model(cls, m, progress: "DirectionProgress | None") -> "RunMessageRead":
+    def from_model(cls, m, progress: "DirectionProgress | None",
+                   suggest_send: bool = False) -> "RunMessageRead":
         return cls(
             id=m.id, run_id=m.run_id, text=m.text, created_by_name=m.created_by_name or "",
             created_at=m.created_at, status=m.status, reply=m.reply, replied_at=m.replied_at,
             reply_model=m.reply_model, error=m.error, direction=m.direction,
             direction_state=m.direction_state, direction_note=m.direction_note,
-            progress=progress,
+            progress=progress, suggest_send=suggest_send,
         )
 
 

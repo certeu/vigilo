@@ -247,3 +247,30 @@ async def test_context_given_to_responder_has_history(client, user_token, monkey
     assert "first question" in seen[1] and "You: ok" in seen[1]
     assert "second question" not in seen[1].split("CONVERSATION SO FAR")[1]
     assert json.dumps("x")  # keep json import used
+
+
+async def test_suggest_send_only_for_unhandled_requests(client, user_token, monkeypatch) -> None:
+    async def _no_direction(question, context, backend=None):
+        return responder.ChatAnswer(reply="ok", direction=None, model="spy")
+    monkeypatch.setattr(responder, "answer", _no_direction)
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "what did you find?")
+    await _post(client, user_token, run["id"], "please check the upload handler")
+    await _settle()
+    q, req = await _list(client, user_token, run["id"])
+    assert q["suggest_send"] is False
+    assert req["suggest_send"] is True
+    await client.post(f"/runs/{run['id']}/messages/{req['id']}/direction", headers=H(user_token))
+    _, req = await _list(client, user_token, run["id"])
+    assert req["suggest_send"] is False
+
+
+async def test_suggest_send_after_failure(client, user_token, monkeypatch) -> None:
+    async def _down(question, context, backend=None):
+        raise responder.ChatUnavailable("down")
+    monkeypatch.setattr(responder, "answer", _down)
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "what did you find?")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["suggest_send"] is True
