@@ -1107,7 +1107,8 @@ def count_remediable(index: dict[str, Any], critique: dict[str, Any] | None) -> 
     """How many findings of ``findings_index.json`` remediation would act on.
 
     A finding counts unless it is a chain (fixed through its components), is
-    ``code_fixable: false``, is an ``SCA-VULN-*`` / ``INTEGRITY-*`` entry, has the
+    ``code_fixable: false``, is an accepted risk (``status: accepted``), is an
+    ``SCA-VULN-*`` / ``INTEGRITY-*`` entry, has the
     ``suppressed`` status (prover judged it a false positive / unreachable /
     refuted) and the critic did not re-promote it (``include_in_report: true``),
     or the critic annotated it
@@ -1127,6 +1128,7 @@ def count_remediable(index: dict[str, Any], critique: dict[str, Any] | None) -> 
             ann = ann if isinstance(ann, dict) else {}
             if (
                 entry.get("vulnerability_type") == "chain"
+                or entry.get("status") == "accepted"
                 or entry.get("code_fixable") is False
                 or fid.upper().startswith(_NOT_PATCHED_ID_PREFIXES)
                 or (entry.get("status") == "suppressed" and ann.get("include_in_report") is not True)
@@ -1175,6 +1177,34 @@ async def audit_critique(input: ActivityInput) -> dict[str, Any]:
     from src.services.findings_guard import audit_critique as _audit
 
     return await _audit(input.repo_path)
+
+
+# ---------------------------------------------------------------------------
+# Accepted risks (.vigilo/accepted-risks.yml of the scanned repository)
+# ---------------------------------------------------------------------------
+
+@activity.defn
+async def load_accepted_risks(input: ActivityInput) -> dict[str, Any]:
+    """Validate the repository's ``.vigilo/accepted-risks.yml`` into
+    ``deliverables/accepted_risks.json``. Runs right after preflight, before any
+    agent could change the checkout. Non-fatal: without it nothing is accepted."""
+    from src.services.accepted_risks import load_accepted_risks as _load
+
+    return await asyncio.to_thread(_load, input.repo_path)
+
+
+@activity.defn
+async def apply_accepted_risks(input: ActivityInput, digest: str) -> dict[str, Any]:
+    """Check the critic's ``accepted_risk`` marks, set ``status: accepted`` on the
+    findings they hold for in findings_index.json and write
+    ``deliverables/accepted_risks_report.json``. Runs before the remediation gate.
+    ``digest`` comes from ``load_accepted_risks`` through the workflow: agents can
+    write to deliverables/, so the loaded file counts only while it still matches."""
+    from src.services.accepted_risks import apply_accepted_risks as _apply
+
+    result = await asyncio.to_thread(_apply, input.repo_path, digest)
+    await _sync_deliverables(input.repo_path, input.output_path, input.session_id)
+    return result
 
 
 # ---------------------------------------------------------------------------

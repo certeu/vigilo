@@ -161,6 +161,47 @@ White-box proof and patches remain constrained by the checked-out repository and
 configured harness. Upload credentials and service secrets never need to reach an
 agent.
 
+### Accepted risks
+
+Some behaviour looks like a vulnerability but was decided on purpose, for example a
+role that may read other units' data it can see elsewhere anyway. A repository can
+record such decisions in `.vigilo/accepted-risks.yml`, versioned and reviewed with the
+code:
+
+```yaml
+version: 1
+accepted_risks:
+  - id: team-lead-reports            # stable; letters, digits, . _ -
+    title: Team leads see the reports of other units
+    scope:                           # at least one of routes, components, files
+      routes: ["GET /reports/{unit}"]
+      components: ["Reporting"]
+      files: ["app/reports/*.py"]    # glob patterns; when given, a finding must be in one
+      exposure: Team leads read the monthly report of every unit, read only.
+    rationale: They see the same figures in the HR system.
+    reference: docs/security-audit.md#reports
+    accepted_by: Security board      # optional
+    accepted_on: 2026-03-01          # optional
+    review_by: 2027-03-01            # optional; the report flags it once passed
+```
+
+How a run uses it:
+
+- The file is read right after preflight, before any agent runs; a copy that changes
+  during the run accepts nothing. A file that is not valid YAML (aliases included), an
+  entry that misses a field and a symlink are left out and named in the report; the run
+  goes on.
+- The adversarial reviewer marks a finding that lies **fully inside** one entry's scope.
+  Anything beyond it (another role, other data, write access where reading was
+  accepted, another route or file) stays a normal finding. Chains are never accepted.
+- Code then checks each mark (the entry exists, the finding is reported, its file is
+  inside the entry's `files`) and sets the finding's status to `accepted`. Accepted
+  findings are left out of the report body, its counts, the dashboard metrics and
+  patching.
+- Whenever the file exists, the report has an **Accepted risks** section: each entry
+  with the findings it matched and the run's evidence, entries that matched nothing
+  (the code may have changed), passed review dates and problems with the file.
+
 ## Choosing safe settings
 
 - Start production assessments read-only, tightly scoped and rate-limited.

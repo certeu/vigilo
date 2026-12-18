@@ -6,10 +6,10 @@ import { Bar, BarChart, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YA
 import { SeverityChip } from "../../components/ui";
 import { ACCENT } from "../../lib/severity";
 import {
-  CONFIDENCES, CONFIDENCE_LABEL, CONFIDENCE_MEANING, DEPENDENCY_INTRO, FIX_OUTCOMES, HARDENING_INTRO, PROOF,
-  SEVERITIES, SEVERITY_LABEL, SEVERITY_MEANING, countBy, cweList, fixText, isDemonstrated, isHardening, isPartly,
+  ACCEPTED_INTRO, CONFIDENCES, CONFIDENCE_LABEL, CONFIDENCE_MEANING, DEPENDENCY_INTRO, FIX_OUTCOMES, HARDENING_INTRO, PROOF,
+  SEVERITIES, SEVERITY_LABEL, SEVERITY_MEANING, countBy, cweList, fixText, isAccepted, isDemonstrated, isHardening, isPartly,
   isReported, isSevere, lines, loadReviewed, proofLabel, saveReviewed,
-  type FixSummary, type PatchFile, type ReportFinding, type ReportMeta, type ReportViewData,
+  type AcceptedRisks, type FixSummary, type PatchFile, type ReportFinding, type ReportMeta, type ReportViewData,
 } from "./model";
 
 // One-hue ordinal ramp (dark = more certain), validated for colour-vision deficiency.
@@ -41,6 +41,7 @@ export function ReportView({ data, runId }: { data: ReportViewData; runId: strin
   const code = useMemo(() => findings.filter((f) => f.source === "code" && isReported(f)), [findings]);
   const deps = useMemo(() => findings.filter((f) => f.source === "dependency" && isReported(f)), [findings]);
   const hardening = useMemo(() => findings.filter(isHardening), [findings]);
+  const accepted = useMemo(() => findings.filter(isAccepted), [findings]);
   const fixes: FixSummary = data.fixes ?? { patches: 0, findings_covered: 0, verified: 0, incomplete: 0, not_verified: 0 };
   const severe = code.filter(isSevere), depSevere = deps.filter(isSevere);
   const meta = data.meta;
@@ -221,6 +222,13 @@ export function ReportView({ data, runId }: { data: ReportViewData; runId: strin
         {hardening.length > 0 && (
           <Section id="report-hardening" title="Hardening recommendations" lead={HARDENING_INTRO}>
             <FindingsTable findings={hardening} kind="hardening" {...tableProps} />
+          </Section>
+        )}
+
+        {data.accepted_risks && (
+          <Section id="report-accepted" title="Accepted risks" lead={ACCEPTED_INTRO}>
+            <AcceptedRiskList risks={data.accepted_risks} />
+            {accepted.length > 0 && <FindingsTable findings={accepted} kind="accepted" risks={data.accepted_risks} {...tableProps} />}
           </Section>
         )}
       </div>
@@ -414,12 +422,58 @@ function Guide() {
   );
 }
 
+// ---------------------------------------------------------------- accepted risks
+
+// The decisions the repository records in .vigilo/accepted-risks.yml, each with the
+// findings of this run that matched it (or a note that none did).
+function AcceptedRiskList({ risks }: { risks: AcceptedRisks }) {
+  const { openFinding } = useContext(ReportCtx);
+  return (
+    <div className="mb-4 grid gap-3">
+      <p className="text-xs text-slate">Recorded in <span className="mono">{risks.source || ".vigilo/accepted-risks.yml"}</span>.</p>
+      {risks.entries.map((e) => (
+        <div key={e.id} className="card p-4" id={`accepted-${e.id}`}>
+          <h3 className="font-semibold">{e.title} <span className="mono text-xs font-normal text-slate">({e.id})</span></h3>
+          <dl className="mt-2 grid grid-cols-[9rem_1fr] gap-x-4 gap-y-1 text-sm">
+            <Fact k="Routes" v={e.routes.join(", ")} mono />
+            <Fact k="Components" v={e.components.join(", ")} />
+            <Fact k="Files" v={e.files.join(", ")} mono />
+            <Fact k="Exposure" v={e.exposure} />
+            <Fact k="Rationale" v={e.rationale} />
+            <Fact k="Reference" v={e.reference} mono />
+            <Fact k="Accepted" v={[e.accepted_by, e.accepted_on].filter(Boolean).join(", ")} />
+            <Fact k="Review by" v={e.review_by ? `${e.review_by}${e.review_overdue ? " (the review date has passed: confirm the decision still holds)" : ""}` : ""} />
+          </dl>
+          {e.findings.length > 0 ? (
+            <p className="mt-2 text-sm">
+              <span className="text-slate">Matched in this run: </span>
+              {e.findings.map((id, i) => (
+                <Fragment key={id}>{i > 0 && ", "}<button type="button" className="mono text-accent hover:underline" onClick={() => openFinding(id)}>{id}</button></Fragment>
+              ))}
+            </p>
+          ) : (
+            <p className="mt-2 text-sm text-slate">No finding of this run matched this decision. The code may have changed: check whether it is still needed.</p>
+          )}
+        </div>
+      ))}
+      {risks.problems.length > 0 && (
+        <div className="card p-4">
+          <h3 className="font-semibold">Entries that could not be applied</h3>
+          <ul className="mt-2 list-disc pl-5 text-sm">{risks.problems.map((p, i) => <li key={i}>{p}</li>)}</ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- findings table
 
 interface Column { key: string; label: string; width: string; mono?: boolean; render?: (f: ReportFinding) => ReactNode; value?: (f: ReportFinding) => string }
 interface TableProps {
   findings: ReportFinding[];
-  kind: "code" | "dependency" | "hardening";
+  kind: "code" | "dependency" | "hardening" | "accepted";
+  /** For kind "accepted": the entries, to name each finding's accepted risk. */
+  risks?: AcceptedRisks;
   expanded: Set<string>;
   onToggle: (id: string) => void;
   reviewed: Set<string>;
@@ -485,9 +539,20 @@ const HARDENING_COLUMNS: Column[] = [
   { key: "where", label: "Package or location", width: "28%", mono: true, value: (f) => f.package || f.location },
 ];
 
+const acceptedColumns = (risks?: AcceptedRisks): Column[] => {
+  const title = Object.fromEntries((risks?.entries ?? []).map((e) => [e.id, e.title]));
+  return [
+    { key: "id", label: "ID", width: "12%", mono: true },
+    { key: "severity", label: "Severity", width: "11%", render: severityCell },
+    { key: "title", label: "Finding", width: "35%" },
+    { key: "risk", label: "Accepted risk", width: "20%", value: (f) => title[f.accepted_risk ?? ""] || f.accepted_risk || "" },
+    { key: "location", label: "Location", width: "22%", mono: true },
+  ];
+};
+
 const cellText = (f: ReportFinding, c: Column) => (c.value ? c.value(f) : String((f as unknown as Record<string, unknown>)[c.key] ?? ""));
 
-function FindingsTable({ findings, kind, expanded, onToggle, reviewed, onReview, reveal }: TableProps) {
+function FindingsTable({ findings, kind, risks, expanded, onToggle, reviewed, onReview, reveal }: TableProps) {
   const [severity, setSeverity] = useState("");
   const [confidence, setConfidence] = useState("");
   const [category, setCategory] = useState("");
@@ -503,7 +568,8 @@ function FindingsTable({ findings, kind, expanded, onToggle, reviewed, onReview,
     if (!findings.some((f) => f.id === reveal.id)) return;
     setSeverity(""); setConfidence(""); setCategory(""); setReview(""); setQuery("");
   }, [reveal, findings]);
-  const columns = kind === "code" ? CODE_COLUMNS : kind === "dependency" ? DEP_COLUMNS : HARDENING_COLUMNS;
+  const columns = useMemo(() => kind === "code" ? CODE_COLUMNS : kind === "dependency" ? DEP_COLUMNS
+    : kind === "accepted" ? acceptedColumns(risks) : HARDENING_COLUMNS, [kind, risks]);
   const categoryOptions = useMemo(() => [...new Set(findings.map((f) => f.category))].sort(), [findings]);
 
   const rows = useMemo(() => {
