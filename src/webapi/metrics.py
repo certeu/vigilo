@@ -45,8 +45,13 @@ def _supply_chain_packages(base: tuple[str, str]) -> list[dict]:
     sca = _read_json(base, "sca_findings.json")
     if not sca:
         return []
+    idx = _read_json(base, "findings_index.json") or {}
+    accepted = {it.get("ID") for it in (idx.get("by_type") or {}).get("supply_chain") or []
+                if isinstance(it, dict) and str(it.get("status", "")).lower() == "accepted"}
     out: list[dict] = []
     for v in sca.get("vulnerabilities", []):
+        if not isinstance(v, dict) or (v.get("ID") and v.get("ID") in accepted):
+            continue
         out.append({
             "package": v.get("package", "?"),
             "version": v.get("version", ""),
@@ -64,7 +69,8 @@ def _from_critique(base: tuple[str, str]) -> dict | None:
     """Preferred source on current pipelines: findings_critique.json holds per-finding
     adjusted severity/confidence; findings_index.by_type gives categories. Only counts
     findings the critique keeps in the report (include_in_report), matching the report
-    body — so the dashboard and the report agree."""
+    body — so the dashboard and the report agree. Accepted risks (index status
+    ``accepted``) are left out too: the report lists them in their own section."""
     crit = _read_json(base, "findings_critique.json")
     if not crit:
         return None
@@ -74,11 +80,16 @@ def _from_critique(base: tuple[str, str]) -> dict | None:
     # id -> category from findings_index by_type
     idx = _read_json(base, "findings_index.json") or {}
     id2cat: dict[str, str] = {}
+    accepted: set[str] = set()
     for cat, items in (idx.get("by_type") or {}).items():
         for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                continue
             fid = it.get("ID") or it.get("id") or it.get("canonical_id")
             if fid:
                 id2cat[fid] = cat
+                if str(it.get("status", "")).lower() == "accepted":
+                    accepted.add(fid)
     # Deduplicate by group_id the SAME way the report does: findings sharing a
     # group_id are one "unique finding" (the report groups duplicate observations
     # of the same root issue). Counting raw annotations made the dashboard
@@ -88,7 +99,7 @@ def _from_critique(base: tuple[str, str]) -> dict | None:
     _RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "informational": 0}
     groups: dict[str, dict] = {}
     for fid, a in anns.items():
-        if a.get("include_in_report") is False:
+        if not isinstance(a, dict) or a.get("include_in_report") is False or fid in accepted:
             continue
         sev = str(a.get("severity_adjusted") or a.get("severity_original") or "").lower()
         confirmed = str(a.get("confidence", "")).lower() == "confirmed"
@@ -169,12 +180,12 @@ def _from_report_stats(stats: dict) -> dict:
 
 def _from_findings_index(index: dict) -> dict:
     """Count findings from findings_index.json (``by_type`` -> list of findings),
-    skipping suppressed ones."""
+    skipping suppressed ones and accepted risks."""
     m = _empty()
     total = 0
     for cat, items in (index.get("by_type") or {}).items():
         for f in items if isinstance(items, list) else []:
-            if not isinstance(f, dict) or str(f.get("status", "")).lower() == "suppressed":
+            if not isinstance(f, dict) or str(f.get("status", "")).lower() in ("suppressed", "accepted"):
                 continue
             total += 1
             sev = str(f.get("severity") or f.get("Severity") or "").lower()

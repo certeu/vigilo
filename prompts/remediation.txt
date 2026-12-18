@@ -55,6 +55,7 @@ Build your task list before writing any code.
    **Skip these entirely:**
    - `suppressed` findings (the prover found them `refuted`, `false_positive` or `unreachable`), unless `findings_critique.json` re-promoted them (`include_in_report: true`)
    - Any finding whose critique annotation has `include_in_report: false`
+   - `accepted` findings: the repository records the behaviour as an accepted risk (`accepted_risk` names the entry of `.vigilo/accepted-risks.yml`). Do not patch a decision the owners made; the report lists it under Accepted Risks
    - Findings with `code_fixable: false` (infrastructure/deployment issues like TLS, env vars, key rotation) and all `SCA-VULN-*` and `INTEGRITY-*` entries (dependency upgrades and code-integrity review are not patched here)
    - `CH-NN` chains (chains are fixed by patching their component findings: make sure those are on your list)
    - Findings where `findings_critique.json` sets `confidence` to `defense-in-depth` or `theoretical` — these are reported in the appendix only, not patched

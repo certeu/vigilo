@@ -183,8 +183,8 @@ function findingLink(id){
   return a;
 }
 // reported issues = Vigilo's table rows; grouped findings live inside their lead; the rest is hardening
-const isReported = f => !f.member_of && !f.hardening;
-const isHardening = f => !f.member_of && f.hardening;
+const isReported = f => !f.member_of && !f.hardening && !f.accepted_risk;
+const isHardening = f => !f.member_of && f.hardening && !f.accepted_risk;
 const demonstrated = f => (f.demonstrated_by||[]).length>0;
 const LEAD_OF = Object.fromEntries((DATA.findings||(DATA.repos||[]).flatMap(r=>r.findings)).filter(f=>f.member_of).map(f=>[f.id, f.member_of]));
 const TABLE_OF={};   // finding id -> resets the filters of the table that lists it
@@ -318,6 +318,31 @@ function renderRepo(R){
     const cols=[{k:'id',l:'ID',mono:true}, {k:'severity',l:'Severity',render:chipCell}, {k:'title',l:'Recommendation'}, {k:'kind',l:'Kind'}, {k:'where',l:'Package or location',mono:true}];
     table(hs, hard.map(f=>({...f, kind: f.source==='dependency'?'Dependency':'Code', where: f.package||f.location})), cols, ['12%','10%','40%','11%','27%'],
       [['Severity','severity',SEV.map(s=>({v:s,l:SEVL[s]}))]], ['id','title','where','cves'], 'Search…');
+  }
+
+  // 8b. accepted risks: decisions the repository records in .vigilo/accepted-risks.yml
+  const AR=R.accepted_risks;
+  if (AR){
+    const acc=R.findings.filter(f=>f.accepted_risk), byId=Object.fromEntries((AR.entries||[]).map(e=>[e.id,e]));
+    const as=section(content,'accepted','Accepted risks',`Behaviour the repository documents as accepted by design (${AR.source||'.vigilo/accepted-risks.yml'}). Findings that lie fully inside one of these decisions are listed here and not counted as issues; anything beyond an accepted scope is reported as a normal issue.`);
+    for (const e of AR.entries||[]){
+      const c=el('div',{class:'card'}); c.append(el('h3',{},`${e.title} (${e.id})`));
+      const dl2=el('dl',{class:'facts'}); const f2=(k,v,mono)=>{ if(!v) return; dl2.append(el('dt',{},k), el('dd',mono?{class:'mono'}:{},v)); };
+      f2('Routes',(e.routes||[]).join(', '),true); f2('Components',(e.components||[]).join(', ')); f2('Files',(e.files||[]).join(', '),true);
+      f2('Exposure',e.exposure); f2('Rationale',e.rationale); f2('Reference',e.reference,true);
+      f2('Accepted',[e.accepted_by,e.accepted_on].filter(Boolean).join(', '));
+      f2('Review by',e.review_by ? e.review_by+(e.review_overdue?' (the review date has passed: confirm the decision still holds)':'') : '');
+      c.appendChild(dl2);
+      if ((e.findings||[]).length){ const a=el('p',{class:'affected'}); a.append(el('span',{class:'k'},'Matched in this run: ')); e.findings.forEach((id,k)=>{ if(k) a.append(' '); a.append(findingLink(id)); }); c.appendChild(a); }
+      else c.append(el('p',{class:'note'},'No finding of this run matched this decision. The code may have changed: check whether it is still needed.'));
+      as.appendChild(c);
+    }
+    if (acc.length){
+      const cols=[{k:'id',l:'ID',mono:true}, {k:'severity',l:'Severity',render:chipCell}, {k:'title',l:'Finding'}, {k:'risk',l:'Accepted risk'}, {k:'location',l:'Location',mono:true}];
+      table(as, acc.map(f=>({...f, risk:(byId[f.accepted_risk]||{}).title||f.accepted_risk})), cols, ['12%','10%','36%','20%','22%'],
+        [['Severity','severity',SEV.map(s=>({v:s,l:SEVL[s]}))]], ['id','title','location','risk'], 'Search…');
+    }
+    if ((AR.problems||[]).length){ const c=el('div',{class:'card'}); c.append(el('h3',{},'Entries that could not be applied')); const ul=el('ul'); AR.problems.forEach(p=>ul.append(el('li',{},p))); c.append(ul); as.appendChild(c); }
   }
 
   // 9. the files that come with the report
