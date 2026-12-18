@@ -21,8 +21,8 @@ concurrency:
 env:
   # Python 3.13 matches deploy/Dockerfile.api; pyproject.toml requires >=3.11.
   PYTHON_VERSION: "3.13"
-  # Node 20 matches web/Dockerfile (web/package.json declares no engines).
-  NODE_VERSION: "20"
+  # Node 26 matches web/Dockerfile; web/.nvmrc is the single source of truth
+  # (web/package.json declares engines + packageManager, enforced via web/.npmrc).
 
 jobs:
   backend:
@@ -70,9 +70,9 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: web/.nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --no-audit --no-fund
@@ -96,9 +96,9 @@ jobs:
       # The suite's launcher (web/e2e/greybox/serve.sh) uses the repo .venv.
       - name: Install backend dependencies into .venv
         run: uv sync --frozen --all-extras
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: web/.nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Install frontend dependencies

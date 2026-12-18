@@ -506,14 +506,49 @@ uv run --frozen --all-extras --with pytest --with pytest-asyncio pytest tests   
 cd web && npm install && npm run build && npm test                             # UI
 ```
 
+The web UI requires Node.js 26 and npm 11.20 or later. With
+[nvm](https://github.com/nvm-sh/nvm), `cd web && nvm install` installs and selects the
+version in `web/.nvmrc`. Other version managers can read the same file or use the
+`packageManager` declaration in `web/package.json`.
+
+Then start the web UI, which proxies `/api` to that API:
+
+```bash
+cd web && npm ci && npm run dev           # http://localhost:5173
+```
+
+Tests and the frontend build gate:
+
+```bash
+uv run --frozen --all-extras --with pytest --with pytest-asyncio pytest tests   # backend — in-memory SQLite, no external services
+cd web && npm run build                                                         # typecheck (tsc --noEmit) + production build
+```
+
 Full end-to-end assessment tests carry the `slow` marker. Add `-m "not slow"` for the fast
 suite (what CI runs on every pull request, a few minutes) or `-m slow` for only those; the
 slow suite and the Playwright E2E run in CI on demand (*Actions → CI → Run workflow*).
 
+Variables from a local `.env` can leak into the tests (for example `VIGILO_EXECUTOR`). If a test
+behaves differently on your machine than in CI, run it with them unset, e.g.
+`env -u VIGILO_EXECUTOR uv run --frozen --all-extras --with pytest --with pytest-asyncio pytest tests`.
+To run only the white-box engine tests, point `pytest` at `tests/test_whitebox_engine.py`,
+`tests/test_whitebox_prompts.py` and `tests/test_ledger.py`.
+
+More:
+
+- Schema changes go through **Alembic** (`src/webapi/alembic/versions/`), never `create_all`.
+  The API applies `alembic upgrade head` on boot; run it by hand with
+  `python -m scripts.run_migrations upgrade`.
+- Don't run the API with `uvicorn --reload` against SQLite (the reloader's second process
+  contends on the file). The SPA talks to the API only through the typed client in
+  `web/src/api/client.ts`; see [`web/README.md`](web/README.md) for the UI.
+- The API is documented in [`docs/api.md`](docs/api.md) and, interactively, at `/docs`.
+  Grey-box settings: [`deploy/config-reference.md`](deploy/config-reference.md).
+- The diagrams in `docs/images/` are drawn with Manim; sources and the re-render command are in
+  [`docs/diagrams/`](docs/diagrams/README.md).
+
 To run the grey-box stack locally without Docker (API, worker and optionally the UI),
-use `scripts/greybox_local_stack.sh start [--ui]` and `stop`. Grey-box settings:
-[`deploy/config-reference.md`](deploy/config-reference.md).
-API reference: [`docs/api.md`](docs/api.md) and `/docs`.
+use `scripts/greybox_local_stack.sh start [--ui]` and `stop`.
 
 ---
 
