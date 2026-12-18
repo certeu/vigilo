@@ -6,6 +6,8 @@ All notable changes to Vigilo. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-18
+
 ### Added
 
 - **White-box run chat.** A chat column on the run page to talk to a running
@@ -76,5 +78,6 @@ All notable changes to Vigilo. The format follows
 
 First public release.
 
-[Unreleased]: https://github.com/certeu/vigilo/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/certeu/vigilo/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/certeu/vigilo/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/certeu/vigilo/releases/tag/v1.0.0
