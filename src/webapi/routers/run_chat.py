@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.audit.redact import redact
@@ -41,9 +41,11 @@ HISTORY_WINDOW = 200
 NOT_PERMITTED = "only the run owner, job owner or an admin can redirect a run"
 RUN_FINISHED = "the run has finished; directions can only be applied to a running run"
 
-# An answer takes at most responder.TIMEOUT_S; a message pending far longer lost its
-# background task (API restart) and is shown failed, so it can be sent again.
-STALE_PENDING = timedelta(seconds=3 * responder.TIMEOUT_S)
+# An answer gets ANSWER_DEADLINE_S in total (API call, structured-output retry, CLI
+# fallback); a message pending well past it lost its background task (API restart)
+# and is shown failed, so it can be sent again.
+ANSWER_DEADLINE_S = 4 * responder.TIMEOUT_S
+STALE_PENDING = timedelta(seconds=ANSWER_DEADLINE_S + 60)
 LOST_ANSWER = "The answer was lost (the API restarted); ask again or send it to the agents"
 
 # Background answers in flight (tests await them; shutdown can cancel them).
@@ -70,8 +72,9 @@ async def _messages(session: AsyncSession, run_id: uuid.UUID) -> list[RunMessage
     )).all())
 
 
-def _suggest_send(m: RunMessage, status: str) -> bool:
-    if m.direction:
+def _suggest_send(m: RunMessage, status: str, viewer: uuid.UUID | None) -> bool:
+    # Only the author may forward their own words to the agents.
+    if m.direction or m.created_by != viewer:
         return False
     return status == "failed" or (status == "replied" and responder.looks_like_request(m.text))
 
@@ -85,7 +88,7 @@ def _lost(m: RunMessage, now: datetime) -> bool:
     return m.status == "pending" and now - created > STALE_PENDING
 
 
-def _read(run: Run, msgs: list[RunMessage]) -> list[RunMessageRead]:
+def _read(run: Run, msgs: list[RunMessage], viewer: uuid.UUID | None) -> list[RunMessageRead]:
     """Messages with their direction progress (blocking: reads events.jsonl)."""
     progress = direction_progress(run, msgs)
     now = datetime.now(timezone.utc)
@@ -93,7 +96,8 @@ def _read(run: Run, msgs: list[RunMessage]) -> list[RunMessageRead]:
     for m in msgs:
         lost = _lost(m, now)
         status = "failed" if lost else m.status
-        read = RunMessageRead.from_model(m, progress.get(str(m.id)), _suggest_send(m, status))
+        read = RunMessageRead.from_model(m, progress.get(str(m.id)),
+                                       _suggest_send(m, status, viewer))
         out.append(read.model_copy(update={"status": "failed", "error": LOST_ANSWER})
                    if lost else read)
     return out
@@ -107,7 +111,7 @@ async def list_messages(
 ) -> list[RunMessageRead]:
     run = await _run_or_404(session, user, run_id)
     msgs = await _messages(session, run_id)
-    return await asyncio.to_thread(_read, run, msgs)
+    return await asyncio.to_thread(_read, run, msgs, user.id)
 
 
 @router.post("/runs/{run_id}/messages", response_model=RunMessageRead,
@@ -161,11 +165,15 @@ async def send_anyway(
         raise HTTPException(status_code=404, detail="Message not found")
     if not await _may_control(run, user, session):
         raise HTTPException(status_code=403, detail=NOT_PERMITTED[0].upper() + NOT_PERMITTED[1:])
+    if msg.created_by != user.id:
+        raise HTTPException(status_code=403, detail="Only the author of a message can send it to the agents")
     if msg.direction:
         raise HTTPException(status_code=409, detail="This message was already sent to the agents")
+    if msg.status == "pending" and not _lost(msg, datetime.now(timezone.utc)):
+        raise HTTPException(status_code=409, detail="The chat agent is still answering this message")
     await _apply_direction(session, engine, run, msg, responder.direction_from_text(msg.text), True)
     await session.commit()
-    return (await asyncio.to_thread(_read, run, [msg]))[0]
+    return (await asyncio.to_thread(_read, run, [msg], user.id))[0]
 
 
 def direction_id(msg: RunMessage) -> str:
@@ -176,9 +184,12 @@ def direction_id(msg: RunMessage) -> str:
 
 async def _apply_direction(session: AsyncSession, engine: ExecutionEngine, run: Run,
                            msg: RunMessage, direction: dict, may_control: bool) -> None:
-    """Store the direction on the message and deliver it if allowed."""
+    """Store the direction on the message and deliver it if allowed — exactly once.
+
+    The direction is claimed with a conditional update committed *before* the signal:
+    a late answer, a retry or a concurrent "send anyway" finds it claimed and sends
+    nothing, and a failed write never leaves a signal behind."""
     payload = {"id": direction_id(msg), **direction}
-    msg.direction = payload
     note: str | None = None
     send = getattr(engine, "send_direction", None)
     if not may_control:
@@ -187,17 +198,28 @@ async def _apply_direction(session: AsyncSession, engine: ExecutionEngine, run: 
         note = RUN_FINISHED
     elif send is None:
         note = "this execution engine cannot take directions"
-    else:
-        try:
-            await send(run, payload)
-        except DirectionUnsupported as exc:
-            logger.info("direction %s for run %s unsupported: %s", payload["id"], run.id, exc)
-            note = "this run cannot take directions"
-        except Exception as exc:  # the workflow may have just closed
-            logger.warning("direction %s for run %s not delivered: %s", payload["id"], run.id, exc)
-            note = "could not reach the running workflow (see the API log)"
-    msg.direction_state = "not_applied" if note else "sent"
-    msg.direction_note = note[:300] if note else None
+    claimed = await session.execute(
+        update(RunMessage)
+        .where(RunMessage.id == msg.id, RunMessage.direction_state.is_(None))
+        .values(direction=payload, direction_state="not_applied" if note else "sent",
+                direction_note=note[:300] if note else None)
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+    await session.refresh(msg)
+    if claimed.rowcount != 1 or note:
+        return
+    try:
+        await send(run, payload)
+        return
+    except DirectionUnsupported as exc:
+        logger.info("direction %s for run %s unsupported: %s", payload["id"], run.id, exc)
+        note = "this run cannot take directions"
+    except Exception as exc:  # the workflow may have just closed
+        logger.warning("direction %s for run %s not delivered: %s", payload["id"], run.id, exc)
+        note = "could not reach the running workflow (see the API log)"
+    msg.direction_state = "not_applied"
+    msg.direction_note = note
 
 
 async def _model_choice(session: AsyncSession, job: Job | None) -> responder.ModelChoice | None:
@@ -219,7 +241,8 @@ async def _model_choice(session: AsyncSession, job: Job | None) -> responder.Mod
 
 async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
                    may_control: bool) -> None:
-    """Answer one message (background task with its own DB session)."""
+    """Answer one message (background task). No DB session is held during the model
+    call: read what the answer needs, release the session, answer, write back."""
     try:
         async with factory() as session:
             msg = await session.get(RunMessage, message_id)
@@ -233,23 +256,37 @@ async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
             # analysts' messages (untrusted) from this window.
             history = [m for m in await _messages(session, run.id)
                        if m.id != msg.id and m.created_at <= msg.created_at][-HISTORY_WINDOW:]
-            context = await asyncio.to_thread(build_context, run, job, history, msg.created_by)
-            try:
-                ans = await responder.answer(msg.text, context,
-                                             model=await _model_choice(session, job))
-            except responder.ChatUnavailable as exc:
+            choice = await _model_choice(session, job)
+            question, requester = msg.text, msg.created_by
+            session.expunge_all()  # read-only snapshots for build_context
+        context = await asyncio.to_thread(build_context, run, job, history, requester)
+        try:
+            ans = await asyncio.wait_for(responder.answer(question, context, model=choice),
+                                         ANSWER_DEADLINE_S)
+            failure = None
+        except responder.ChatUnavailable as exc:
+            ans, failure = None, redact(str(exc))[:500]
+        except asyncio.TimeoutError:
+            ans, failure = None, f"The chat agent did not answer within {int(ANSWER_DEADLINE_S)}s"
+        async with factory() as session:
+            msg = await session.get(RunMessage, message_id)
+            if msg is None:
+                return
+            if ans is None:
                 msg.status = "failed"
-                msg.error = redact(str(exc))[:500]
+                msg.error = failure
                 await session.commit()
                 return
             msg.reply = redact(ans.reply)
             msg.reply_model = ans.model[:200] if ans.model else None
             msg.replied_at = datetime.now(timezone.utc)
             msg.status = "replied"
-            if ans.direction:
-                await session.refresh(run)  # the run may have ended while we thought
-                await _apply_direction(session, engine, run, msg, ans.direction, may_control)
             await session.commit()
+            if ans.direction:
+                run = await session.get(Run, msg.run_id)  # the run may have ended meanwhile
+                if run is not None:
+                    await _apply_direction(session, engine, run, msg, ans.direction, may_control)
+                    await session.commit()
     except Exception:  # never leave a message pending forever
         logger.exception("run chat: answering message %s failed", message_id)
         try:

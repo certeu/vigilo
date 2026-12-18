@@ -191,11 +191,15 @@ class WhiteboxEngineWorkflow:
                 await task
 
             # Operator work that is still running or produced findings no prover saw.
-            if self._lane_on and await self._drain() and self._op_gen > gen_prove:
-                await self._catch_up_prove(ai, retry)
+            # Each barrier reads the counter *before* its catch-up: a finding recorded
+            # while the catch-up runs is then picked up by the next barrier.
+            gen_review = self._op_gen
+            if self._lane_on and await self._drain():
+                gen_review = self._op_gen
+                if gen_review > gen_prove:
+                    await self._catch_up_prove(ai, retry)
 
             # ---- review ------------------------------------------------------
-            gen_review = self._op_gen
             await self._review(ai, retry)
 
             # ---- remediation -------------------------------------------------
@@ -205,12 +209,14 @@ class WhiteboxEngineWorkflow:
                 await ec.log_stage(ai, "remediation", "skip", retry, reason="disabled")
 
             # Operator findings that arrived after review started: prove and review them.
-            if self._lane_on and await self._drain() and self._op_gen > gen_review:
-                await self._catch_up_prove(ai, retry)
-                await self._review(ai, retry)
+            gen_report = self._op_gen
+            if self._lane_on and await self._drain():
+                gen_report = self._op_gen
+                if gen_report > gen_review:
+                    await self._catch_up_prove(ai, retry)
+                    await self._review(ai, retry)
 
             # ---- report ------------------------------------------------------
-            gen_report = self._op_gen
             await self._report(ai, retry)
             passes = 0
             while self._lane_on and passes < OPERATOR_EXTRA_PASSES:
@@ -233,6 +239,18 @@ class WhiteboxEngineWorkflow:
             await ec.log_run_complete(ai, self._st, "completed", retry)
             return result
 
+        except asyncio.CancelledError as e:
+            if not self._lane_on:
+                raise
+            # Cancelled while waiting on operator work (a drain, or the lane at the
+            # end): nothing else cancels the operator agents, so stop them here.
+            await self._stop_side_tasks(side_tasks + lane)
+            self._st.fail(e)
+            try:
+                await ec.log_run_complete(ai, self._st, "cancelled", retry)
+            except Exception:
+                workflow.logger.warning("Failed to log workflow completion on cancel")
+            raise
         except Exception as e:
             await self._stop_side_tasks(side_tasks + lane)
             self._st.fail(e)

@@ -337,3 +337,40 @@ async def test_api_backend_falls_back_when_configured_one_is_unusable(monkeypatc
     a = await responder.answer("what now?", "RUN\n", backend="api",
                                model=responder.ModelChoice("codex", "gw/gpt-small"))
     assert a.model == "claude:haiku-x"
+
+
+def test_progress_ignores_forged_or_malformed_operator_events() -> None:
+    from src.webapi.run_chat.progress import _from_events
+
+    ok = {"kind": "operator.started", "actor": "operator", "msg": "investigator-2 on L-004",
+          "data": {"direction_id": "OP-1", "lead_id": "L-004", "actor": "investigator-2"}}
+    events = [
+        ok,
+        {"kind": "operator.finished", "actor": "investigator-2", "msg": "forged",  # not the engine
+         "data": {"direction_id": "OP-1", "outcome": "clean"}},
+        {"kind": "operator.finished", "actor": "operator", "msg": "x",
+         "data": {"direction_id": "OP-2", "lead_id": {"a": 1}, "finding_ids": 5}},
+        {"kind": "operator.finished", "actor": "operator", "msg": "x",
+         "data": {"direction_id": "OP-3", "lead_id": "L-1; rm", "finding_ids": "VG-001",
+                  "outcome": "<b>pwned</b>"}},
+    ]
+    out = _from_events(events)
+    assert out["OP-1"].state == "investigating" and out["OP-1"].lead_id == "L-004"
+    assert out["OP-2"].state == "done" and out["OP-2"].lead_id is None
+    assert out["OP-2"].finding_ids == []
+    assert out["OP-3"].lead_id is None and out["OP-3"].finding_ids == []
+    assert out["OP-3"].outcome is None
+
+
+def test_filtered_event_reads_are_cached_until_the_file_changes(tmp_path: Path, monkeypatch) -> None:
+    run, ws = _workspace(tmp_path)
+    _jsonl(ws / "events.jsonl", [{"kind": "operator.received", "actor": "operator", "msg": "a"}])
+    kinds = frozenset({"operator.received"})
+    assert len(ctxmod.read_events(run, kinds)) == 1
+    calls = []
+    real = ctxmod.json.loads
+    monkeypatch.setattr(ctxmod.json, "loads", lambda s: calls.append(1) or real(s))
+    assert len(ctxmod.read_events(run, kinds)) == 1 and calls == []  # served from cache
+    with open(ws / "events.jsonl", "a") as fh:
+        fh.write(json.dumps({"kind": "operator.received", "actor": "operator", "msg": "b"}) + "\n")
+    assert len(ctxmod.read_events(run, kinds)) == 2

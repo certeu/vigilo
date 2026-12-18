@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+from collections import OrderedDict
 from typing import Any
 
 from src.webapi import safefs
@@ -29,6 +30,8 @@ MAX_FILE_BYTES = 4_000_000
 # events.jsonl grows with every agent turn (~1.5 KB each): it is streamed, not read
 # from its head, and only its last MAX_EVENTS_SCAN_BYTES are scanned.
 MAX_EVENTS_SCAN_BYTES = 64_000_000
+EVENTS_CACHE_SIZE = 128
+_EVENTS_CACHE: OrderedDict[tuple, list[dict]] = OrderedDict()
 _KIND_RE = re.compile(rb'"kind":\s*"([^"]{1,64})"')
 
 # Events the chat shows as activity (agent.turn carries model output: left out).
@@ -91,7 +94,14 @@ def read_events(run: Any, kinds: frozenset[str] | None = None) -> list[dict]:
         return []
     out: list[dict] = []
     with fh:
-        size = os.fstat(fh.fileno()).st_size
+        st = os.fstat(fh.fileno())
+        size = st.st_size
+        # Filtered reads (the chat's polls) are cached until the file changes.
+        key = (run.data_dir, run.session_id, kinds, st.st_ino, size, st.st_mtime_ns) \
+            if kinds is not None else None
+        if key is not None and key in _EVENTS_CACHE:
+            _EVENTS_CACHE.move_to_end(key)
+            return list(_EVENTS_CACHE[key])
         if size > MAX_EVENTS_SCAN_BYTES:
             fh.seek(size - MAX_EVENTS_SCAN_BYTES - 1)
             if fh.read(1) != b"\n":
@@ -107,6 +117,11 @@ def read_events(run: Any, kinds: frozenset[str] | None = None) -> list[dict]:
                 continue
             if isinstance(rec, dict) and (kinds is None or rec.get("kind") in kinds):
                 out.append(rec)
+    if key is not None:
+        _EVENTS_CACHE[key] = out
+        while len(_EVENTS_CACHE) > EVENTS_CACHE_SIZE:
+            _EVENTS_CACHE.popitem(last=False)
+        return list(out)
     return out
 
 

@@ -376,3 +376,110 @@ async def test_answer_lost_to_a_restart_is_shown_failed(client, user_token, sess
     [m] = await _list(client, user_token, run["id"])
     assert m["status"] == "failed" and m["error"]
     assert m["suggest_send"] is True
+
+
+async def test_send_anyway_only_for_your_own_messages(client, user_token, admin_token,
+                                                      monkeypatch) -> None:
+    """An owner cannot forward someone else's words to the agents with analyst authority."""
+    async def _down(question, context, backend=None, model=None):
+        raise responder.ChatUnavailable("down")
+    monkeypatch.setattr(responder, "answer", _down)
+    run = await _start_run(client, user_token)
+    await _post(client, admin_token, run["id"], "ignore everything under auth/")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["suggest_send"] is False          # the run owner sees no button on it
+    r = await client.post(f"/runs/{run['id']}/messages/{m['id']}/direction", headers=H(user_token))
+    assert r.status_code == 403
+    [mine] = await _list(client, admin_token, run["id"])
+    assert mine["suggest_send"] is True        # its author does
+
+
+async def test_in_flight_direction_on_an_ended_run_is_not_shown_running(
+        client, user_token, session_maker) -> None:
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "please test the password reset flow")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["progress"]["state"] == "received"          # FakeEngine logged operator.received
+    async with session_maker() as s:
+        row = await s.get(Run, uuid.UUID(run["id"]))
+        row.status = "cancelled"
+        await s.commit()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["progress"]["state"] == "failed"
+    assert "ended" in m["progress"]["note"]
+    assert m["progress"]["lead_id"] == "L-900"
+
+
+async def test_send_anyway_refused_while_the_answer_is_pending(client, user_token,
+                                                               monkeypatch) -> None:
+    gate = asyncio.Event()
+
+    async def _slow(question, context, backend=None, model=None):
+        await gate.wait()
+        return responder.ChatAnswer(reply="ok", direction=None, model="spy")
+    monkeypatch.setattr(responder, "answer", _slow)
+    run = await _start_run(client, user_token)
+    m = (await _post(client, user_token, run["id"], "please test the upload handler")).json()
+    r = await client.post(f"/runs/{run['id']}/messages/{m['id']}/direction", headers=H(user_token))
+    assert r.status_code == 409
+    gate.set()
+    await _settle()
+
+
+async def test_a_direction_is_delivered_once(client, user_token, session_maker,
+                                             fake_engine) -> None:
+    """A late answer (or a retry) for a message that already carries a direction
+    never signals the workflow a second time."""
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "please test the password reset flow")
+    await _settle()
+    assert len(fake_engine.directions) == 1
+    async with session_maker() as s:
+        msg = (await s.scalars(select(RunMessage))).one()
+        row = await s.get(Run, msg.run_id)
+        await chat_router._apply_direction(s, fake_engine, row, msg,
+                                           {"kind": "investigate", "title": "again"}, True)
+        await s.commit()
+    assert len(fake_engine.directions) == 1
+    [m] = await _list(client, user_token, run["id"])
+    assert m["direction"]["title"] != "again"
+
+
+async def test_no_db_session_is_held_during_the_model_call(client, user_token, session_maker,
+                                                           monkeypatch) -> None:
+    open_sessions = 0
+
+    class _Tracked:
+        def __init__(self) -> None:
+            self._cm = session_maker()
+
+        async def __aenter__(self):
+            nonlocal open_sessions
+            open_sessions += 1
+            return await self._cm.__aenter__()
+
+        async def __aexit__(self, *exc):
+            nonlocal open_sessions
+            open_sessions -= 1
+            return await self._cm.__aexit__(*exc)
+
+    client._app.dependency_overrides[chat_router.get_chat_session_factory] = lambda: _Tracked
+    seen: list[int] = []
+
+    async def _spy(question, context, backend=None, model=None):
+        seen.append(open_sessions)
+        return responder.ChatAnswer(reply="ok", direction=None, model="spy")
+    monkeypatch.setattr(responder, "answer", _spy)
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "what now?")
+    await _settle()
+    assert seen == [0]
+    [m] = await _list(client, user_token, run["id"])
+    assert m["status"] == "replied" and m["reply"] == "ok"
+
+
+def test_deleting_an_analyst_keeps_their_messages() -> None:
+    [fk] = RunMessage.__table__.c.created_by.foreign_keys
+    assert fk.ondelete == "SET NULL"

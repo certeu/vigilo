@@ -16,7 +16,8 @@ def upgrade() -> None:
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("run_id", sa.Uuid(), sa.ForeignKey("runs.id"), nullable=False),
         sa.Column("text", sa.Text(), nullable=False),
-        sa.Column("created_by", sa.Uuid(), sa.ForeignKey("users.id"), nullable=True),
+        sa.Column("created_by", sa.Uuid(), sa.ForeignKey("users.id", ondelete="SET NULL"),
+                  nullable=True),
         sa.Column("created_by_name", sa.String(320), nullable=False, server_default=""),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("status", sa.String(16), nullable=False, server_default="pending"),
@@ -32,5 +33,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_run_messages_run_created", table_name="run_messages")
+    insp = sa.inspect(op.get_bind())
+    if not insp.has_table("run_messages"):
+        return
+    if any(ix["name"] == "ix_run_messages_run_created" for ix in insp.get_indexes("run_messages")):
+        op.drop_index("ix_run_messages_run_created", table_name="run_messages")
     op.drop_table("run_messages")

@@ -309,3 +309,74 @@ class _AlwaysOnReporter(dict):
             return default
         self.n += 1
         return [_direction(f"OP-{self.n}")]
+
+
+class TestOperatorBarriers:
+    def test_finding_during_the_report_barrier_is_proven(self) -> None:
+        """A direction worked while the pre-report catch-up runs still gets its finding
+        proven and reviewed (the barrier's counter is read before the catch-up)."""
+        fake = LedgerRun(leads=["L-001", "L-002"], finding_leads={"L-001"},
+                         triggers={"reviewer": [_direction("d1")], "prover-2": [_direction("d2")]})
+        run(fake)
+        assert set(fake.findings) <= fake.verdicts
+
+    def test_finding_during_the_review_barrier_is_proven(self) -> None:
+        fake = LedgerRun(leads=["L-001", "L-002"], finding_leads={"L-001"},
+                         triggers={"prover-1": [_direction("d1")], "prover-2": [_direction("d2")]})
+        run(fake)
+        assert set(fake.findings) <= fake.verdicts
+
+
+async def _cancel_while_draining() -> list[str]:
+    fake = LedgerRun(leads=["L-001"], finding_leads={"L-001"},
+                     triggers={"prover-1": [_direction("d1")]})
+    acts = fake.activities()
+    orig = acts[0]
+    blocked = asyncio.Event()
+
+    @activity.defn(name="run_agent")
+    async def run_agent(agent_name: str, input: ActivityInput) -> dict:
+        if agent_name == "investigator-2":  # the operator investigator
+            fake.agents.append((agent_name, input.extra_context))
+            blocked.set()
+            try:
+                while True:
+                    activity.heartbeat()
+                    await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                fake.calls.append("CANCELLED investigator-2")
+                raise
+        return await orig(agent_name, input)
+    acts[0] = run_agent
+    try:
+        tenv = await temporalio.testing.WorkflowEnvironment.start_time_skipping()
+    except Exception as exc:  # pragma: no cover - offline without a cached test server
+        pytest.skip(f"Temporal test server unavailable: {exc}")
+    async with tenv:
+        async with Worker(tenv.client, task_queue="op-cancel",
+                          workflows=[WhiteboxEngineWorkflow, PatchWorkflow], activities=acts):
+            h = await tenv.client.start_workflow(
+                WhiteboxEngineWorkflow.run,
+                {"web_url": "http://t", "repo_path": "/repo", "workflow_id": "r",
+                 "session_id": "r", "stages": "vuln",
+                 "pipeline_config": {"leads_per_investigator": 1}},
+                id="wf-cancel", task_queue="op-cancel")
+            fake.handle = h
+            await asyncio.wait_for(blocked.wait(), 30)
+            await asyncio.sleep(1.0)  # the main path reaches the drain after prove
+            await h.cancel()
+            with pytest.raises(WorkflowFailureError):
+                await h.result()
+            for _ in range(100):
+                if "CANCELLED investigator-2" in fake.calls:
+                    break
+                await asyncio.sleep(0.05)
+            return fake.calls
+
+
+def test_cancel_while_waiting_for_operator_work_stops_it() -> None:
+    """Cancelling the run while it waits on an operator investigator cancels that
+    agent and still logs the run's completion."""
+    calls = asyncio.run(_cancel_while_draining())
+    assert "CANCELLED investigator-2" in calls
+    assert "log_workflow_complete" in calls

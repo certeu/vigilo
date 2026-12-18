@@ -291,7 +291,8 @@ async def _answer_cli(question: str, context: str,
                 stderr=asyncio.subprocess.PIPE,
             )
         except (FileNotFoundError, PermissionError) as exc:
-            raise ChatUnavailable(f"Claude CLI not available: {exc}") from exc
+            logger.warning("run chat: Claude CLI not available: %s", exc)
+            raise ChatUnavailable("Claude CLI not available (see the API log)") from exc
         try:
             out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), TIMEOUT_S)
         except asyncio.TimeoutError as exc:
