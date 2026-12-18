@@ -126,3 +126,36 @@ class TestStructuredLogs:
             "run.started", "stage.started", "agent.started", "stage.started",
         ]
         assert payloads[2]["actor"] == "surveyor" and payloads[2]["step"] == "survey"
+
+
+async def test_live_stream_does_not_pin_a_db_connection(client, user_token, engine,
+                                                        session_maker):
+    """Every open run page streams its log for as long as the run lasts: the stream
+    must not hold a pooled connection between ticks (15 open pages exhausted the
+    default pool and took the API down). The endpoint is driven directly: the test
+    client's ASGI transport buffers whole bodies and cannot consume an endless stream."""
+    import asyncio
+    import uuid
+
+    from sqlalchemy import select
+
+    from src.webapi.models import User
+    from src.webapi.routers.logs import stream_logs
+    from src.webapi.settings import get_settings
+    run = await _repo_job_run(client, user_token)
+    data_dir = os.path.join(get_settings().jobs_data_dir, run["id"])
+    _write_log(data_dir, run["session_id"], ["evt-a"])
+    async with session_maker() as s:
+        user = (await s.scalars(select(User).where(User.role != "admin"))).first()
+        resp = await stream_logs(uuid.UUID(run["id"]), user=user, session=s)
+        body = resp.body_iterator
+        assert "evt-a" in await asyncio.wait_for(body.__anext__(), 10)
+        samples: list[int] = []
+        for _ in range(5):
+            nxt = asyncio.ensure_future(body.__anext__())   # runs the next ticks
+            await asyncio.sleep(0.25)
+            samples.append(engine.pool.checkedout())
+            nxt.cancel()
+            await asyncio.gather(nxt, return_exceptions=True)
+        await body.aclose()
+    assert 0 in samples, samples

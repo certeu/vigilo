@@ -54,13 +54,22 @@ async def stream_logs(
     user: User = Depends(current_active_user),
     session: AsyncSession = Depends(get_async_session),
 ) -> StreamingResponse:
-    """Live SSE stream of log entries (JSON) until the run reaches a terminal state."""
+    """Live SSE stream of log entries (JSON) until the run reaches a terminal state.
+
+    The stream lives as long as the run (hours): its session must not keep a pooled
+    connection checked out meanwhile, or every open run page pins one connection and
+    a handful of viewers exhaust the pool. Each status check is a short transaction,
+    ended at once."""
     run = await _get_run_or_404(run_id, session, user)
     source = RunLogSource(run.data_dir, run.session_id)
+    await session.rollback()  # read-only so far: give the connection back
 
     async def _is_done() -> bool:
-        await session.refresh(run)
-        return run.status in RUN_TERMINAL
+        try:
+            await session.refresh(run)
+            return run.status in RUN_TERMINAL
+        finally:
+            await session.rollback()
 
     return StreamingResponse(
         stream_entries(source, _is_done, poll_seconds=0.2),
