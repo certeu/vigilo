@@ -77,6 +77,17 @@ def test_log_operator_event_writes_jsonl(tmp_path: Path) -> None:
     assert op[0]["msg"] == "investigating L-002"
 
 
+def test_log_operator_event_keeps_agent_actor_in_data(tmp_path: Path) -> None:
+    asyncio.run(log_operator_event(
+        _ai(tmp_path), "operator.started", "OP-1", "investigator-7 is investigating L-002",
+        {"lead_id": "L-002", "actor": "investigator-7"},
+    ))
+    rows = [json.loads(x) for x in (tmp_path / ".vigilo" / "web-abc" / "events.jsonl").read_text().splitlines()]
+    ev = [r for r in rows if r["kind"] == "operator.started"][0]
+    assert ev["actor"] == "operator"
+    assert ev["data"]["actor"] == "investigator-7"
+
+
 def test_entry_for_includes_operator_data() -> None:
     ev = RunEvent(kind="operator.finished", msg="done", actor="operator",
                   data={"direction_id": "OP-1", "outcome": "finding", "finding_ids": ["VG-003"]})

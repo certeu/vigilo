@@ -15,6 +15,7 @@ from src.webapi.routers import (
     jobs,
     logs,
     reports,
+    run_chat,
     repositories,
     runs,
     schedules,
@@ -124,6 +125,7 @@ def create_app(run_lifespan: bool = True) -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(runs.router)
     app.include_router(logs.router)
+    app.include_router(run_chat.router)
     app.include_router(reports.router)
     app.include_router(schedules.router)
     app.include_router(webhooks.router)

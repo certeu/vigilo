@@ -277,8 +277,12 @@ class EventLog:
         """An ``operator.*`` event about one analyst direction."""
         if kind not in OPERATOR_KINDS:
             raise ValueError(f"unknown operator event kind {kind!r}")
-        return self.emit(kind, msg, actor="operator", level=level,
-                         direction_id=direction_id, **data)
+        # Built directly (not via emit): ``data`` may carry its own ``actor`` (the
+        # investigator working the direction) next to the event's actor "operator".
+        event = RunEvent(kind=kind, msg=msg, run=self.run_id, actor="operator", level=level,
+                         data={"direction_id": direction_id, **data})
+        self.write(event)
+        return event
 
     def run_finished(self, summary: dict[str, Any]) -> RunEvent:
         status = summary.get("status", "unknown")

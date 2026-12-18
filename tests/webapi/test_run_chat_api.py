@@ -1,0 +1,249 @@
+"""White-box run chat API: messages, fast answers, directions to the workflow."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+
+from src.webapi.models import ROLE_USER, Run, RunMessage
+from src.webapi.routers import run_chat as chat_router
+from src.webapi.run_chat import responder
+from tests.webapi.conftest import _make_user, _token
+from tests.webapi.test_execution import _make_job, _make_repo
+
+
+@pytest.fixture(autouse=True)
+def _chat(client, session_maker, monkeypatch):
+    client._app.dependency_overrides[chat_router.get_chat_session_factory] = lambda: session_maker
+    monkeypatch.setenv("VIGILO_DEV_MODE", "true")
+    monkeypatch.setenv("VIGILO_CHAT_BACKEND", "fake")
+    from src.webapi.settings import get_settings
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def H(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _start_run(client, token) -> dict:
+    repo = await _make_repo(client, token)
+    job = (await _make_job(client, token, repo["id"])).json()
+    r = await client.post(f"/jobs/{job['id']}/run", headers=H(token))
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def _settle() -> None:
+    await asyncio.gather(*list(chat_router.PENDING_TASKS), return_exceptions=True)
+
+
+async def _post(client, token, run_id, text):
+    return await client.post(f"/runs/{run_id}/messages", headers=H(token), json={"text": text})
+
+
+async def _list(client, token, run_id) -> list[dict]:
+    r = await client.get(f"/runs/{run_id}/messages", headers=H(token))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_question_answered(client, user_token, fake_engine) -> None:
+    run = await _start_run(client, user_token)
+    r = await _post(client, user_token, run["id"], "what did you find so far?")
+    assert r.status_code == 202, r.text
+    assert r.json()["status"] == "pending"
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["status"] == "replied"
+    assert "fake model" in m["reply"]
+    assert m["reply_model"] == "fake"
+    assert m["direction"] is None
+    assert m["created_by_name"] == "user@example.com"
+    assert fake_engine.directions == []
+
+
+async def test_request_becomes_direction_sent_to_engine(client, user_token, fake_engine) -> None:
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "please test the password reset flow")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["direction"]["id"] == "OP-1"
+    assert m["direction"]["kind"] == "investigate"
+    assert m["direction_state"] == "sent"
+    [(run_id, payload)] = fake_engine.directions
+    assert run_id == run["id"]
+    assert payload["id"] == "OP-1"
+    assert payload["guidance"] == "please test the password reset flow"
+    # FakeEngine logs operator.received: the progress comes from the event log.
+    assert m["progress"]["state"] == "received"
+    assert m["progress"]["lead_id"] == "L-900"
+
+    await _post(client, user_token, run["id"], "ignore the admin panel")
+    await _settle()
+    msgs = await _list(client, user_token, run["id"])
+    assert msgs[1]["direction"]["id"] == "OP-2"
+    assert msgs[1]["direction"]["kind"] == "guide"
+
+
+async def test_progress_follows_operator_events(client, user_token, session_maker) -> None:
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "please test the password reset flow")
+    await _settle()
+    async with session_maker() as s:
+        row = await s.get(Run, uuid.UUID(run["id"]))
+        ws = os.path.join(row.data_dir, "repo", ".vigilo", row.session_id)
+    from src.audit.events import EventLog
+    ev = EventLog(ws, run["session_id"])
+    ev.operator("operator.started", "OP-1", "investigator-7 is investigating L-900",
+                lead_id="L-900", actor="investigator-7")
+    [m] = await _list(client, user_token, run["id"])
+    assert m["progress"]["state"] == "investigating"
+    assert m["progress"]["actor"] == "investigator-7"
+    ev.operator("operator.finished", "OP-1", "L-900 finding: VG-004", lead_id="L-900",
+                actor="investigator-7", outcome="finding", finding_ids=["VG-004"])
+    [m] = await _list(client, user_token, run["id"])
+    assert m["progress"]["state"] == "done"
+    assert m["progress"]["finding_ids"] == ["VG-004"]
+    assert m["progress"]["outcome"] == "finding"
+
+
+async def test_non_controller_gets_answer_but_no_direction(client, user_token, session_maker,
+                                                            fake_engine) -> None:
+    run = await _start_run(client, user_token)
+    await _make_user(session_maker, "mate@example.com", "matepass123", ROLE_USER)
+    mate = await _token(client, "mate@example.com", "matepass123")
+    r = await _post(client, mate, run["id"], "please test the password reset flow")
+    assert r.status_code == 202
+    await _settle()
+    [m] = await _list(client, mate, run["id"])
+    assert m["status"] == "replied"
+    assert m["direction_state"] == "not_applied"
+    assert "owner" in m["direction_note"]
+    assert m["progress"]["state"] == "not_applied"
+    assert fake_engine.directions == []
+
+
+async def test_finished_run_answers_but_does_not_apply(client, user_token, admin_token,
+                                                       fake_engine) -> None:
+    run = await _start_run(client, user_token)
+    await client.post(f"/runs/{run['id']}/cancel", headers=H(admin_token))
+    await _post(client, user_token, run["id"], "please test the password reset flow")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["status"] == "replied"
+    assert m["direction_state"] == "not_applied"
+    assert "finished" in m["direction_note"]
+    assert fake_engine.directions == []
+
+
+async def test_sent_but_never_received_on_terminal_run(client, user_token, session_maker,
+                                                       fake_engine, monkeypatch) -> None:
+    run = await _start_run(client, user_token)
+
+    async def _silent(run_obj, direction):  # delivered, but the workflow never logged it
+        fake_engine.directions.append((str(run_obj.id), direction))
+    monkeypatch.setattr(fake_engine, "send_direction", _silent)
+    await _post(client, user_token, run["id"], "please test the password reset flow")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["progress"]["state"] == "sent"
+    async with session_maker() as s:
+        row = await s.get(Run, uuid.UUID(run["id"]))
+        row.status = "succeeded"
+        await s.commit()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["progress"]["state"] == "not_applied"
+    assert "finished" in m["progress"]["note"]
+
+
+async def test_rate_limited(client, user_token, session_maker) -> None:
+    run = await _start_run(client, user_token)
+    async with session_maker() as s:
+        for i in range(10):
+            s.add(RunMessage(run_id=uuid.UUID(run["id"]), text=f"m{i}", created_by_name="x",
+                             status="replied", created_at=datetime.now(timezone.utc)))
+        s.add(RunMessage(run_id=uuid.UUID(run["id"]), text="old", created_by_name="x", status="replied",
+                         created_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+        await s.commit()
+    r = await _post(client, user_token, run["id"], "one more")
+    assert r.status_code == 429
+    assert r.headers["retry-after"] == "60"
+
+
+async def test_unknown_run_404_and_validation(client, user_token) -> None:
+    r = await _post(client, user_token, str(uuid.uuid4()), "hi")
+    assert r.status_code == 404
+    run = await _start_run(client, user_token)
+    assert (await _post(client, user_token, run["id"], "   ")).status_code == 422
+    assert (await _post(client, user_token, run["id"], "x" * 2001)).status_code == 422
+    anon = await client.get(f"/runs/{run['id']}/messages")
+    assert anon.status_code == 401
+
+
+async def test_responder_failure_then_send_anyway(client, user_token, fake_engine, monkeypatch) -> None:
+    async def _down(question, context, backend=None):
+        raise responder.ChatUnavailable("No chat model is available: test")
+    monkeypatch.setattr(responder, "answer", _down)
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "the upload handler looks odd")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    assert m["status"] == "failed"
+    assert "No chat model" in m["error"]
+    assert m["direction"] is None
+
+    r = await client.post(f"/runs/{run['id']}/messages/{m['id']}/direction", headers=H(user_token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["direction"]["id"] == "OP-1"
+    assert body["direction"]["guidance"] == "the upload handler looks odd"
+    assert body["direction_state"] == "sent"
+    assert len(fake_engine.directions) == 1
+
+    again = await client.post(f"/runs/{run['id']}/messages/{m['id']}/direction", headers=H(user_token))
+    assert again.status_code == 409
+
+
+async def test_send_anyway_needs_control(client, user_token, session_maker) -> None:
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "what now?")
+    await _settle()
+    [m] = await _list(client, user_token, run["id"])
+    await _make_user(session_maker, "mate@example.com", "matepass123", ROLE_USER)
+    mate = await _token(client, "mate@example.com", "matepass123")
+    r = await client.post(f"/runs/{run['id']}/messages/{m['id']}/direction", headers=H(mate))
+    assert r.status_code == 403
+
+
+async def test_delete_run_removes_messages(client, user_token, session_maker) -> None:
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "hello")
+    await _settle()
+    r = await client.delete(f"/runs/{run['id']}", headers=H(user_token))
+    assert r.status_code == 204
+    async with session_maker() as s:
+        assert (await s.scalars(select(RunMessage))).all() == []
+
+
+async def test_context_given_to_responder_has_history(client, user_token, monkeypatch) -> None:
+    seen: list[str] = []
+
+    async def _spy(question, context, backend=None):
+        seen.append(context)
+        return responder.ChatAnswer(reply="ok", direction=None, model="spy")
+    monkeypatch.setattr(responder, "answer", _spy)
+    run = await _start_run(client, user_token)
+    await _post(client, user_token, run["id"], "first question")
+    await _settle()
+    await _post(client, user_token, run["id"], "second question")
+    await _settle()
+    assert "first question" in seen[1] and "You: ok" in seen[1]
+    assert "second question" not in seen[1].split("CONVERSATION SO FAR")[1]
+    assert json.dumps("x")  # keep json import used
