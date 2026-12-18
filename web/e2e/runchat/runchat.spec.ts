@@ -124,6 +124,30 @@ test("run chat layout: the chat column pushes the page, the nav collapses and st
   await expect(page.getByRole("button", { name: "Collapse navigation" })).toBeVisible();
 });
 
+test("run chat layout: a long conversation scrolls inside the chat, never stretches the page", async ({ page, request }) => {
+  const t = await token(request);
+  const runId = await startRun(request, t);
+  for (let i = 0; i < 8; i++) {
+    const r = await request.post(`${API}/runs/${runId}/messages`, {
+      headers: { Authorization: `Bearer ${t}` }, data: { text: `What is the status of stage ${i}?` },
+    });
+    expect(r.status()).toBe(202);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await page.goto(`/runs/${runId}`);
+  await page.getByRole("button", { name: /^Chat/ }).click();
+  const panel = page.getByRole("complementary", { name: "Run chat" });
+  await expect(panel.getByRole("list", { name: "Messages" }).getByRole("listitem")).not.toHaveCount(0);
+  await expect.poll(() => panel.evaluate((el) => el.querySelectorAll("li").length)).toBeGreaterThan(15);
+  // The history is taller than the window: it scrolls in the message list. Nothing in
+  // it (e.g. screen-reader-only text, absolutely positioned) may overflow the panel,
+  // which would make the page scroll past its end onto an empty band.
+  const list = panel.getByRole("list", { name: "Messages" }).locator("..");
+  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  expect(await panel.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+});
+
 test("run chat images: an attached screenshot is uploaded, sent and shown in the conversation", async ({ page, request }) => {
   const runId = await startRun(request, await token(request));
   await login(page);

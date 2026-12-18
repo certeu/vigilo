@@ -197,7 +197,9 @@ export function RunChatPanel({
           onScroll={onScroll}
           // Images load after the scroll-to-bottom: keep following the newest item.
           onLoadCapture={follow}
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+          // relative: absolutely positioned descendants (sr-only text) are laid out and
+          // clipped in this scroller; otherwise they overflow the panel and the page.
+          className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4"
         >
           {!loaded ? (
             <p className="text-xs text-slate" role="status">Loading messages…</p>
