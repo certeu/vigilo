@@ -1,8 +1,7 @@
 // Markdown of the run chat — chat-agent replies and the analyst's own messages. A reply
 // may quote repository text (untrusted), so: no raw HTML (shown as literal text; no
-// rehype-raw), links open in a new tab with
-// rel="noopener noreferrer nofollow" (react-markdown's default urlTransform drops
-// javascript: and other unsafe schemes), and an image is shown only when it is an
+// rehype-raw), only http(s) links, shown as their full URL and opened in a new tab
+// with rel="noopener noreferrer nofollow", and an image is shown only when it is an
 // attachment of this run — fetched with the token — otherwise its alt text stands in.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -11,6 +10,17 @@ import { CheckIcon, ClipboardDocumentIcon } from "@heroicons/react/24/outline";
 import { AuthImage } from "./AuthImage";
 import { runAttachmentPath } from "./attachments";
 import { preserveLineBreaks, remarkHtmlAsText } from "./markdownText";
+
+/** The URL when it is an absolute http(s) link, else null (inert). */
+export function webLink(href: string | undefined): string | null {
+  if (!href) return null;
+  try {
+    const u = new URL(href);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -88,11 +98,17 @@ export function ChatMarkdown({
   origin?: string;
 }) {
   const components: Components = {
-    a: ({ href, children }) => (
-      <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-        {children}
-      </a>
-    ),
+    // The link text is the real destination: a reply steered by repository text cannot
+    // dress a data-leaking URL up as "the docs". Only http(s) links are clickable.
+    a: ({ href, children }) => {
+      const url = webLink(href);
+      if (!url) return <span>{children}</span>;
+      return (
+        <a href={url} target="_blank" rel="noopener noreferrer nofollow" title={url}>
+          {url}
+        </a>
+      );
+    },
     pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
     table: ({ children }) => (
       <div className="overflow-x-auto">

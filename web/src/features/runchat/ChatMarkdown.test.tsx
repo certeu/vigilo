@@ -27,10 +27,19 @@ describe("ChatMarkdown", () => {
     expect(render("one\ntwo", "user")).toContain("one<br/>");
   });
 
-  it("opens links in a new tab without referrer and drops javascript: URLs", () => {
-    const html = render("[docs](https://example.org/a) [bad](javascript:alert(1))");
-    expect(html).toContain('<a href="https://example.org/a" target="_blank" rel="noopener noreferrer nofollow">docs</a>');
+  it("shows a link's real destination: the URL is the link text", () => {
+    // A reply may be steered by repository text: "[the docs](https://evil/?d=secret)"
+    // must not hide where a click goes.
+    const html = render("[the docs](https://example.org/a?d=s3cret) [bad](javascript:alert(1))");
+    expect(html).toContain(
+      '<a href="https://example.org/a?d=s3cret" target="_blank" rel="noopener noreferrer nofollow" title="https://example.org/a?d=s3cret">https://example.org/a?d=s3cret</a>');
+    expect(html).not.toContain(">the docs<");
     expect(html).not.toContain("javascript:");
+  });
+
+  it("keeps non-web links inert", () => {
+    const html = render("[mail](mailto:a@b.c) [file](file:///etc/passwd)");
+    expect(html).not.toContain("<a ");
   });
 
   it("shows raw HTML as text", () => {

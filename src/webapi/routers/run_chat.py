@@ -227,8 +227,13 @@ async def upload_attachment(
     """Store one image for a later message (multipart field ``file``). The body is
     parsed here, after the access and size checks, not before them by FastAPI."""
     await _run_or_404(session, user, run_id)
+    # The declared size is the only bound before the multipart parser spools the body:
+    # a chunked upload (no Content-Length) is refused, not parsed. Browsers always
+    # declare the length of a FormData upload.
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > MAX_ATTACHMENT_BYTES + _MULTIPART_SLACK:
+    if not declared.isdigit():
+        raise HTTPException(status_code=411, detail="The upload must declare its length")
+    if int(declared) > MAX_ATTACHMENT_BYTES + _MULTIPART_SLACK:
         raise HTTPException(status_code=413, detail=TOO_LARGE)
     since = datetime.now(timezone.utc) - UPLOAD_WINDOW
     recent = await session.scalar(

@@ -707,3 +707,19 @@ def test_attachment_uploader_fk_is_set_null() -> None:
     from src.webapi.models import RunMessageAttachment
     [fk] = RunMessageAttachment.__table__.c.created_by.foreign_keys
     assert fk.ondelete == "SET NULL"
+
+
+async def test_upload_without_a_content_length_is_refused(client, user_token) -> None:
+    """A chunked body has no declared size: the multipart parser would spool all of it
+    before the 5 MB read cap applies, so it is refused up front."""
+    run = await _start_run(client, user_token)
+    boundary = "xyzboundary"
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n"
+            f"Content-Type: image/png\r\n\r\n").encode() + PNG + f"\r\n--{boundary}--\r\n".encode()
+
+    async def chunks():
+        yield body
+    r = await client.post(f"/runs/{run['id']}/attachments", content=chunks(),
+                          headers={**H(user_token),
+                                   "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    assert r.status_code == 411
