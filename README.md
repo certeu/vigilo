@@ -127,6 +127,35 @@ scan engine. See [Headless CLI](#headless-cli-white-box-without-the-ui).
 
 ![A finished white-box run: trace, evidence log and report](docs/images/run-in-progress.png)
 
+### Steer a run from the chat
+
+Open **Chat** on a run page to talk to it while it works. The chat column docks to
+the right of the run; the agents' progress posts into it as they go.
+
+- **Ask.** "What have you found so far?", "Why is the prover failing?" A separate chat
+  agent answers in seconds from the ledger and the run's events. Nobody waits for a
+  busy agent, and the run is not paused.
+- **Direct.** "Please check the upload handler for path traversal." The request is
+  recorded as a lead and an investigator starts on it at once, at whatever stage the
+  run is in (during the survey it is queued until the survey ends). Its card in the
+  chat follows it: received, investigating, done, with the findings it produced.
+  Anything it finds is proven and reviewed before the report, even if the request
+  came in late.
+- **Guide.** "Ignore the /debug endpoint, it is disabled in production." Guidance is
+  passed to every agent that starts afterwards.
+- **Show.** Paste or drop screenshots (PNG, JPEG, WebP or GIF). The chat model sees
+  them and turns what it sees into the direction it sends to the agents.
+
+![Run chat: an analyst's screenshot, the answer, and the investigation it started](docs/images/whitebox-run-chat.png)
+
+Only the run owner, the job owner or an admin can redirect a run; others can ask.
+The chat answers with the small model of the run's executor (Admin → Models &
+executor). The chat treats repository text as untrusted data, so code in the
+repository cannot use the chat to redirect the agents. Details:
+[docs/whitebox-operator-chat.md](docs/whitebox-operator-chat.md).
+
+![A live run with the chat open: the Trace Rail folds into a row, the agents' activity streams into the chat](docs/images/whitebox-run-chat-live.png)
+
 ---
 
 ## Grey-box: autonomous assessment of a running application
