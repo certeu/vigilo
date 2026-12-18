@@ -198,7 +198,9 @@ class TestOperatorLane:
     def test_no_direction_identical_sequence(self) -> None:
         fake = LedgerRun(leads=["L-001", "L-002"], finding_leads={"L-001"})
         run(fake)
-        assert fake.names() == BASE_ORDER
+        names = fake.names()
+        # investigators run in parallel: their recording order varies.
+        assert names[:2] + sorted(names[2:4]) + names[4:] == BASE_ORDER
         assert fake.op_events == []
         assert fake.ctx("reviewer") is None
         assert [s for s in fake.stages if s[0] == "prove"] == [("prove", "start"), ("prove", "complete")]
