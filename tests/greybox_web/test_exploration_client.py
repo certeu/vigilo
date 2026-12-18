@@ -514,3 +514,116 @@ def test_ssl_context_verifies_and_honours_ca_bundle_env(monkeypatch, tmp_path):
     assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "missing.pem"))
     assert build_ssl_context().verify_mode == ssl.CERT_REQUIRED   # missing file: ignored
+
+
+# ------------------------------------------------ images (white-box run chat v2)
+
+import base64  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+
+
+@dataclass(frozen=True)
+class _Img:
+    content_type: str
+    data: bytes
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+PNG_B64 = base64.b64encode(PNG).decode()
+
+
+def _raw_recording(reply: dict):
+    """Records the raw request bytes (byte-identity checks) and answers ``reply``."""
+    seen: list[bytes] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.content)
+        return httpx.Response(200, json=reply)
+    return httpx.MockTransport(handler), seen
+
+
+_ANTHROPIC_OK = {"content": [{"type": "text", "text": "ok"}], "usage": {}}
+_CHAT_OK = {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+_RESPONSES_OK = {"output_text": "ok", "usage": {}}
+
+
+def _clients(transport):
+    return [
+        AnthropicClient(api_key="k", model="m", transport=transport),
+        OpenAICompatibleClient(base_url="http://gw/v1", api_key="k", model="m",
+                               transport=transport),
+        OpenAIResponsesClient(base_url="http://gw/v1", api_key="k", model="m",
+                              transport=transport),
+    ]
+
+
+@pytest.mark.parametrize("idx,reply", [(0, _ANTHROPIC_OK), (1, _CHAT_OK), (2, _RESPONSES_OK)])
+async def test_no_images_keeps_the_request_body_byte_identical(idx, reply):
+    tr, seen = _raw_recording(reply)
+    c = _clients(tr)[idx]
+    await c.complete("sys", "usr")
+    await c.complete("sys", "usr", images=())
+    assert seen[0] == seen[1]
+    assert b"image" not in seen[0]
+    await c.aclose()
+
+
+async def test_anthropic_sends_image_blocks_before_the_text():
+    tr, seen = _raw_recording(_ANTHROPIC_OK)
+    c = _clients(tr)[0]
+    await c.complete("sys", "usr", images=[_Img("image/png", PNG)])
+    body = json.loads(seen[0])
+    assert body["messages"] == [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": PNG_B64}},
+        {"type": "text", "text": "usr"}]}]
+    await c.aclose()
+
+
+async def test_openai_chat_sends_image_url_parts_after_the_text():
+    tr, seen = _raw_recording(_CHAT_OK)
+    c = _clients(tr)[1]
+    await c.complete("sys", "usr", images=[_Img("image/jpeg", b"\xff\xd8\xff1"),
+                                           _Img("image/png", PNG)])
+    body = json.loads(seen[0])
+    assert body["messages"][0] == {"role": "system", "content": "sys"}
+    assert body["messages"][1] == {"role": "user", "content": [
+        {"type": "text", "text": "usr"},
+        {"type": "image_url", "image_url": {
+            "url": "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff1").decode()}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG_B64}}]}
+    await c.aclose()
+
+
+async def test_openai_responses_sends_input_image_items():
+    tr, seen = _raw_recording(_RESPONSES_OK)
+    c = _clients(tr)[2]
+    await c.complete("sys", "usr", images=[_Img("image/png", PNG)])
+    body = json.loads(seen[0])
+    assert body["instructions"] == "sys"
+    assert body["input"] == [{"role": "user", "content": [
+        {"type": "input_text", "text": "usr"},
+        {"type": "input_image", "image_url": "data:image/png;base64," + PNG_B64}]}]
+    await c.aclose()
+
+
+async def test_images_survive_the_structured_output_fallback():
+    calls: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(body)
+        if "tools" in body:
+            return httpx.Response(400, json={"error": "tools not supported"})
+        return httpx.Response(200, json=_ANTHROPIC_OK)
+    c = AnthropicClient(api_key="k", transport=httpx.MockTransport(handler))
+    await c.complete("s", "u", schema=PROPOSAL_SCHEMA, images=[_Img("image/png", PNG)])
+    assert len(calls) == 2
+    assert calls[1]["messages"][0]["content"][0]["type"] == "image"
+    await c.aclose()
+
+
+async def test_fake_client_accepts_images():
+    c = FakeClient(lambda s, u: "ok")
+    r = await c.complete("s", "u", images=[_Img("image/png", PNG)])
+    assert r.text == "ok"

@@ -265,6 +265,28 @@ class RunMessage(Base):
     direction_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
 
+class RunMessageAttachment(Base):
+    """An image an analyst attached to a run chat message (migration 0027). Uploaded
+    first (``message_id`` null), bound to its message in the same transaction as the
+    message insert. The bytes live at ``{uploads_dir}/run-chat/{run_id}/{id}`` — never
+    in the agent-writable run workspace. ``content_type`` is sniffed from the bytes;
+    ``filename`` is display-only."""
+
+    __tablename__ = "run_message_attachments"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"), nullable=False, index=True)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("run_messages.id"), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    filename: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    content_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
 class RunSecret(Base):
     """What one run may redeem just in time (GitLab token for patch delivery, cookie
     header for authenticated testing), Fernet-encrypted, keyed by a random per-run

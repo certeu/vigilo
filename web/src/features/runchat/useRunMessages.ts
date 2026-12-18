@@ -11,7 +11,7 @@ export interface RunMessagesData {
   messages: RunMessage[];
   loaded: boolean;
   loadError: string | null;
-  send: (text: string) => Promise<RunMessage>;
+  send: (text: string, attachmentIds?: readonly string[]) => Promise<RunMessage>;
   sendAnyway: (messageId: string) => Promise<RunMessage>;
   refresh: () => Promise<void>;
 }
@@ -54,8 +54,8 @@ export function useRunMessages(runId: string, terminal: boolean): RunMessagesDat
   }, [interval]);
 
   const send = useCallback(
-    async (text: string) => {
-      const m = await runChatApi.send(runId, text);
+    async (text: string, attachmentIds: readonly string[] = []) => {
+      const m = await runChatApi.send(runId, text, attachmentIds);
       if (current.current === runId) setMessages((l) => upsertMessage(l, m));
       return m;
     },

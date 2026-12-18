@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 
 // White-box run chat against the real API with the fake execution engine (the run
 // stays running; a direction is logged as operator.received) and the fake chat model.
@@ -13,6 +13,17 @@ async function token(request: APIRequestContext): Promise<string> {
   return (await r.json()).access_token;
 }
 
+async function login(page: Page) {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(EMAIL);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: /sign in/i }).click();
+  await expect(page.getByRole("heading", { name: "Security overview" })).toBeVisible();
+}
+
+// 1x1 PNG.
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
 async function startRun(request: APIRequestContext, t: string): Promise<string> {
   const h = { Authorization: `Bearer ${t}` };
   const repo = await (await request.post(`${API}/repositories`, { headers: h, data: { name: uniq("rc-repo"), source_type: "upload" } })).json();
@@ -24,16 +35,12 @@ async function startRun(request: APIRequestContext, t: string): Promise<string> 
 
 test("run chat: question answered, request becomes a direction, guidance noted", async ({ page, request }) => {
   const runId = await startRun(request, await token(request));
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(EMAIL);
-  await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page.getByRole("heading", { name: "Security overview" })).toBeVisible();
+  await login(page);
 
   await page.goto(`/runs/${runId}`);
   await expect(page.getByText("Trace Rail")).toBeVisible();
   await page.getByRole("button", { name: /^Chat/ }).click();
-  const dock = page.getByRole("dialog", { name: "Run chat" });
+  const dock = page.getByRole("complementary", { name: "Run chat" });
   await expect(dock).toBeVisible();
   const box = dock.getByPlaceholder(/Ask about this run/);
 
@@ -51,11 +58,17 @@ test("run chat: question answered, request becomes a direction, guidance noted",
   await expect(dock.getByText("Guidance", { exact: true })).toBeVisible();
   await expect(dock.getByText(/applied to every agent from now on/)).toBeVisible();
 
+  // The analyst's own markdown renders (a fenced block is code, not raw backticks).
+  await box.fill("What is this about?\n\n```\nhel;o\n```");
+  await box.press("Enter");
+  await expect(dock.locator("pre code", { hasText: "hel;o" })).toBeVisible();
+  await expect(dock.getByText("```")).toHaveCount(0);
+
   // Esc closes; the toggle reopens with the conversation kept.
   await page.keyboard.press("Escape");
   await expect(dock).toBeHidden();
   await page.getByRole("button", { name: /^Chat/ }).click();
-  await expect(page.getByRole("dialog", { name: "Run chat" }).getByText("New investigation")).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Run chat" }).getByText("New investigation")).toBeVisible();
 });
 
 test("run chat: a finished run answers questions but applies no direction", async ({ page, request }) => {
@@ -65,14 +78,83 @@ test("run chat: a finished run answers questions but applies no direction", asyn
   // A message on the finished run so the toggle shows.
   await request.post(`${API}/runs/${runId}/messages`, { headers: { Authorization: `Bearer ${t}` }, data: { text: "please test the upload handler" } });
 
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(EMAIL);
-  await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page.getByRole("heading", { name: "Security overview" })).toBeVisible();
+  await login(page);
   await page.goto(`/runs/${runId}`);
   await page.getByRole("button", { name: /^Chat/ }).click();
-  const dock = page.getByRole("dialog", { name: "Run chat" });
+  const dock = page.getByRole("complementary", { name: "Run chat" });
   await expect(dock.getByText(/This run has finished/)).toBeVisible();
   await expect(dock.getByText(/Not applied/)).toBeVisible();
+});
+
+test("run chat layout: the chat column pushes the page, the nav collapses and stays collapsed", async ({ page, request }) => {
+  const runId = await startRun(request, await token(request));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await page.evaluate(() => localStorage.removeItem("vigilo.nav.collapsed"));
+  await page.goto(`/runs/${runId}`);
+  await expect(page.getByText("Trace Rail")).toBeVisible();
+
+  const main = page.locator("main");
+  const before = (await main.boundingBox())!;
+  await page.getByRole("button", { name: /^Chat/ }).click();
+  const panel = page.getByRole("complementary", { name: "Run chat" });
+  await expect(panel).toBeVisible();
+  // Docked, not floating: main shrinks by the panel width and the panel sits to its right,
+  // full height under the 56 px header.
+  const after = (await main.boundingBox())!;
+  const box = (await panel.boundingBox())!;
+  expect(after.width).toBeLessThan(before.width - 300);
+  expect(box.x).toBeGreaterThanOrEqual(after.x + after.width - 1);
+  expect(Math.round(box.y)).toBe(56);
+  expect(Math.round(box.height)).toBe(900 - 56);
+
+  // Collapse the nav: icon rail, persisted across a reload.
+  const nav = page.getByRole("navigation", { name: "Main" });
+  const navWide = (await nav.boundingBox())!.width;
+  await page.getByRole("button", { name: "Collapse navigation" }).click();
+  await expect(page.getByRole("button", { name: "Expand navigation" })).toBeVisible();
+  expect((await nav.boundingBox())!.width).toBeLessThan(navWide);
+  expect(Math.round((await nav.boundingBox())!.width)).toBe(64);
+  await expect(nav.getByRole("link", { name: "New analysis" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Repositories" })).toHaveAttribute("title", "Repositories");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Expand navigation" })).toBeVisible();
+  expect(Math.round((await page.getByRole("navigation", { name: "Main" }).boundingBox())!.width)).toBe(64);
+  await page.getByRole("button", { name: "Expand navigation" }).click();
+  await expect(page.getByRole("button", { name: "Collapse navigation" })).toBeVisible();
+});
+
+test("run chat images: an attached screenshot is uploaded, sent and shown in the conversation", async ({ page, request }) => {
+  const runId = await startRun(request, await token(request));
+  await login(page);
+  await page.goto(`/runs/${runId}`);
+  await page.getByRole("button", { name: /^Chat/ }).click();
+  const panel = page.getByRole("complementary", { name: "Run chat" });
+  const box = panel.getByPlaceholder(/Ask about this run/);
+
+  // Client-side checks: a non-image is refused with a message, nothing is attached.
+  const picker = panel.locator('input[type="file"]');
+  await picker.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await expect(panel.getByRole("alert")).toContainText("only PNG, JPEG, WebP or GIF");
+  await expect(panel.getByRole("list", { name: "Images to send" })).toHaveCount(0);
+
+  await picker.setInputFiles({ name: "login.png", mimeType: "image/png", buffer: PNG });
+  await expect(panel.getByRole("list", { name: "Images to send" }).getByRole("button", { name: "Preview login.png" })).toBeVisible();
+  await box.fill("What is on this page?");
+  await box.press("Enter");
+
+  // The draft clears; the message shows the image (fetched with the token) and the fake
+  // model says it saw it.
+  await expect(panel.getByRole("list", { name: "Images to send" })).toHaveCount(0);
+  const sent = panel.getByRole("list", { name: "Attached images" }).first();
+  await expect(sent.getByRole("img", { name: "login.png" })).toBeVisible();
+  await expect(sent.getByRole("img", { name: "login.png" })).toHaveAttribute("src", /^blob:/);
+  await expect(panel.getByText(/I can see 1 image/)).toBeVisible();
+
+  // Thumbnail → lightbox; Escape closes the lightbox only.
+  await sent.getByRole("button", { name: "Open login.png" }).click();
+  await expect(page.getByRole("dialog", { name: "Image: login.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Image: login.png" })).toBeHidden();
+  await expect(panel).toBeVisible();
 });

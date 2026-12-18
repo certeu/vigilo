@@ -23,6 +23,17 @@ export interface Direction {
   guidance?: string;
 }
 
+/** An image the analyst attached (POST /runs/{id}/attachments). `url` is an API path. */
+export interface RunAttachment {
+  id: string;
+  content_type: string;
+  size: number;
+  /** Display only (sanitised by the server). */
+  filename: string;
+  /** "/runs/{run_id}/attachments/{id}" — without the /api prefix. */
+  url: string;
+}
+
 export type RunMessageStatus = "pending" | "replied" | "failed";
 
 export interface RunMessage {
@@ -42,6 +53,8 @@ export interface RunMessage {
   progress: DirectionProgress | null;
   /** Offer "Send to the agents anyway" (chat agent failed, or an unhandled request). */
   suggest_send?: boolean;
+  /** Images attached to the message, in upload order (absent on older servers). */
+  attachments?: RunAttachment[];
 }
 
 /** One run log entry as served by /runs/{id}/logs/stream (the fields the chat reads). */

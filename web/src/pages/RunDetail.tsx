@@ -256,7 +256,7 @@ export function RunDetail() {
 
   return (
     <div>
-      <div className="mb-6 flex items-center gap-3">
+      <div className="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2">
         <StatusDot status={run.status} />
         <h1 className="text-xl font-semibold">Run {run.id.slice(0, 8)}</h1>
         <span className="mono text-sm text-slate">
@@ -385,7 +385,11 @@ export function RunDetail() {
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-8">
+      {/* Rail beside the log only when this column (not the viewport) is wide enough: the
+          run chat column can narrow the page. Query container on a wrapper with no fixed
+          descendants. */}
+      <div className="[container-type:inline-size]">
+      <div className="run-layout">
         <aside className="card min-w-0 self-start p-4">
           <h2 className="mb-3 px-2 text-xs font-semibold uppercase tracking-wide text-slate">
             Trace Rail
@@ -445,6 +449,7 @@ export function RunDetail() {
             </pre>
           </div>
         </section>
+      </div>
       </div>
 
     </div>

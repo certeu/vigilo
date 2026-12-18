@@ -196,7 +196,7 @@ async def test_unknown_run_404_and_validation(client, user_token) -> None:
 
 
 async def test_responder_failure_then_send_anyway(client, user_token, fake_engine, monkeypatch) -> None:
-    async def _down(question, context, backend=None, model=None):
+    async def _down(question, context, backend=None, model=None, images=()):
         raise responder.ChatUnavailable("No chat model is available: test")
     monkeypatch.setattr(responder, "answer", _down)
     run = await _start_run(client, user_token)
@@ -243,7 +243,7 @@ async def test_delete_run_removes_messages(client, user_token, session_maker) ->
 async def test_context_given_to_responder_has_history(client, user_token, monkeypatch) -> None:
     seen: list[str] = []
 
-    async def _spy(question, context, backend=None, model=None):
+    async def _spy(question, context, backend=None, model=None, images=()):
         seen.append(context)
         return responder.ChatAnswer(reply="ok", direction=None, model="spy")
     monkeypatch.setattr(responder, "answer", _spy)
@@ -258,7 +258,7 @@ async def test_context_given_to_responder_has_history(client, user_token, monkey
 
 
 async def test_suggest_send_only_for_unhandled_requests(client, user_token, monkeypatch) -> None:
-    async def _no_direction(question, context, backend=None, model=None):
+    async def _no_direction(question, context, backend=None, model=None, images=()):
         return responder.ChatAnswer(reply="ok", direction=None, model="spy")
     monkeypatch.setattr(responder, "answer", _no_direction)
     run = await _start_run(client, user_token)
@@ -274,7 +274,7 @@ async def test_suggest_send_only_for_unhandled_requests(client, user_token, monk
 
 
 async def test_suggest_send_after_failure(client, user_token, monkeypatch) -> None:
-    async def _down(question, context, backend=None, model=None):
+    async def _down(question, context, backend=None, model=None, images=()):
         raise responder.ChatUnavailable("down")
     monkeypatch.setattr(responder, "answer", _down)
     run = await _start_run(client, user_token)
@@ -299,7 +299,7 @@ async def test_other_analysts_messages_are_untrusted_in_context(client, user_tok
                                                                 monkeypatch) -> None:
     seen: list[str] = []
 
-    async def _spy(question, context, backend=None, model=None):
+    async def _spy(question, context, backend=None, model=None, images=()):
         seen.append(context)
         return responder.ChatAnswer(reply="ok", direction=None, model="spy")
     monkeypatch.setattr(responder, "answer", _spy)
@@ -341,7 +341,7 @@ async def test_answer_uses_the_small_model_from_settings(client, user_token, ses
         await s.commit()
     seen: list = []
 
-    async def _spy(question, context, backend=None, model=None):
+    async def _spy(question, context, backend=None, model=None, images=()):
         seen.append(model)
         return responder.ChatAnswer(reply="ok", direction=None, model="spy")
     monkeypatch.setattr(responder, "answer", _spy)
@@ -381,7 +381,7 @@ async def test_answer_lost_to_a_restart_is_shown_failed(client, user_token, sess
 async def test_send_anyway_only_for_your_own_messages(client, user_token, admin_token,
                                                       monkeypatch) -> None:
     """An owner cannot forward someone else's words to the agents with analyst authority."""
-    async def _down(question, context, backend=None, model=None):
+    async def _down(question, context, backend=None, model=None, images=()):
         raise responder.ChatUnavailable("down")
     monkeypatch.setattr(responder, "answer", _down)
     run = await _start_run(client, user_token)
@@ -416,7 +416,7 @@ async def test_send_anyway_refused_while_the_answer_is_pending(client, user_toke
                                                                monkeypatch) -> None:
     gate = asyncio.Event()
 
-    async def _slow(question, context, backend=None, model=None):
+    async def _slow(question, context, backend=None, model=None, images=()):
         await gate.wait()
         return responder.ChatAnswer(reply="ok", direction=None, model="spy")
     monkeypatch.setattr(responder, "answer", _slow)
@@ -468,7 +468,7 @@ async def test_no_db_session_is_held_during_the_model_call(client, user_token, s
     client._app.dependency_overrides[chat_router.get_chat_session_factory] = lambda: _Tracked
     seen: list[int] = []
 
-    async def _spy(question, context, backend=None, model=None):
+    async def _spy(question, context, backend=None, model=None, images=()):
         seen.append(open_sessions)
         return responder.ChatAnswer(reply="ok", direction=None, model="spy")
     monkeypatch.setattr(responder, "answer", _spy)
@@ -482,4 +482,228 @@ async def test_no_db_session_is_held_during_the_model_call(client, user_token, s
 
 def test_deleting_an_analyst_keeps_their_messages() -> None:
     [fk] = RunMessage.__table__.c.created_by.foreign_keys
+    assert fk.ondelete == "SET NULL"
+
+
+# -- image attachments (run chat v2) ---------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+GIF87 = b"GIF87a" + b"\x00" * 32
+GIF89 = b"GIF89a" + b"\x00" * 32
+WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 32
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+BAD_TYPE = "Only PNG, JPEG, WebP or GIF images can be attached"
+BAD_ID = "Unknown or already used attachment"
+
+
+async def _upload(client, token, run_id, data: bytes, name="shot.png", ctype="image/png"):
+    return await client.post(f"/runs/{run_id}/attachments", headers=H(token),
+                             files={"file": (name, data, ctype)})
+
+
+async def _att(client, token, run_id, data: bytes = PNG, name="shot.png") -> dict:
+    r = await _upload(client, token, run_id, data, name)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _att_path(run_id: str, att_id: str) -> str:
+    from src.webapi.settings import get_settings
+    return os.path.join(get_settings().uploads_dir, "run-chat", run_id, att_id)
+
+
+async def test_upload_image_stored_private_outside_the_workspace(client, user_token,
+                                                                 session_maker) -> None:
+    run = await _start_run(client, user_token)
+    a = await _att(client, user_token, run["id"])
+    assert set(a) == {"id", "content_type", "size", "filename", "url"}
+    assert a["content_type"] == "image/png" and a["size"] == len(PNG)
+    assert a["filename"] == "shot.png"
+    assert a["url"] == f"/runs/{run['id']}/attachments/{a['id']}"
+    path = _att_path(run["id"], a["id"])
+    assert open(path, "rb").read() == PNG
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert os.stat(os.path.dirname(path)).st_mode & 0o777 == 0o700
+    async with session_maker() as s:
+        row = await s.get(Run, uuid.UUID(run["id"]))
+    assert not os.path.abspath(path).startswith(os.path.abspath(row.data_dir))
+    assert [n for n in os.listdir(os.path.dirname(path))] == [a["id"]]  # no temp file left
+
+
+@pytest.mark.parametrize("data,ctype", [(PNG, "image/png"), (JPEG, "image/jpeg"),
+                                        (GIF87, "image/gif"), (GIF89, "image/gif"),
+                                        (WEBP, "image/webp")])
+async def test_upload_type_comes_from_magic_bytes(client, user_token, data, ctype) -> None:
+    run = await _start_run(client, user_token)
+    r = await _upload(client, user_token, run["id"], data, "x.svg", "image/svg+xml")
+    assert r.status_code == 201, r.text
+    assert r.json()["content_type"] == ctype
+
+
+@pytest.mark.parametrize("data", [SVG, b"hello world", b"RIFF\x00\x00\x00\x00WAVEfmt ", b"GIF8"])
+async def test_upload_rejects_other_types(client, user_token, data) -> None:
+    run = await _start_run(client, user_token)
+    r = await _upload(client, user_token, run["id"], data, "shot.png", "image/png")
+    assert r.status_code == 415
+    assert r.json() == {"detail": BAD_TYPE}
+
+
+async def test_upload_size_limits(client, user_token, monkeypatch) -> None:
+    run = await _start_run(client, user_token)
+    assert chat_router.MAX_ATTACHMENT_BYTES == 5_000_000
+    assert (await _upload(client, user_token, run["id"], b"")).status_code == 422
+    monkeypatch.setattr(chat_router, "MAX_ATTACHMENT_BYTES", 100)
+    assert (await _upload(client, user_token, run["id"], PNG + b"\x00" * 60)).status_code == 201
+    r = await _upload(client, user_token, run["id"], PNG + b"\x00" * 100)
+    assert r.status_code == 413
+    from src.webapi.settings import get_settings
+    d = os.path.join(get_settings().uploads_dir, "run-chat", run["id"])
+    assert len(os.listdir(d)) == 1  # the rejected upload left nothing behind
+
+
+async def test_upload_filename_is_display_only_and_sanitised(client, user_token) -> None:
+    run = await _start_run(client, user_token)
+    a = await _att(client, user_token, run["id"], name="../../etc/evilshot.png")
+    assert a["filename"] == "evilshot.png"
+    b = await _att(client, user_token, run["id"], name="n" * 300 + ".png")
+    assert b["filename"] == "n" * 120
+    # httpx percent-encodes control characters in the multipart header, so the
+    # sanitiser itself is checked directly.
+    assert chat_router.display_filename("C:\\Users\\me\\ev\x07il\n\u202eshot.png") == "evilshot.png"
+    assert chat_router.display_filename(None) == ""
+    assert chat_router._header_filename('a"b\\c;d\u00e9.png') == "a_b_c_d_.png"
+
+
+async def test_upload_rate_limited(client, user_token, session_maker) -> None:
+    run = await _start_run(client, user_token)
+    for _ in range(chat_router.UPLOADS_PER_WINDOW):
+        assert (await _upload(client, user_token, run["id"], PNG)).status_code == 201
+    r = await _upload(client, user_token, run["id"], PNG)
+    assert r.status_code == 429 and r.headers["Retry-After"] == "600"
+    await _make_user(session_maker, "mate@example.com", "matepass123", ROLE_USER)
+    mate = await _token(client, "mate@example.com", "matepass123")
+    assert (await _upload(client, mate, run["id"], PNG)).status_code == 201
+
+
+async def test_read_attachment_bytes_and_headers(client, user_token) -> None:
+    run = await _start_run(client, user_token)
+    a = await _att(client, user_token, run["id"], JPEG, "photo.jpg")
+    r = await client.get(a["url"], headers=H(user_token))
+    assert r.status_code == 200
+    assert r.content == JPEG
+    assert r.headers["content-type"] == "image/jpeg"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert r.headers["content-disposition"] == 'inline; filename="photo.jpg"'
+    assert r.headers["cache-control"] == "private, max-age=3600"
+    other = await _start_run(client, user_token)
+    assert (await client.get(f"/runs/{other['id']}/attachments/{a['id']}",
+                             headers=H(user_token))).status_code == 404
+    assert (await client.get(f"/runs/{run['id']}/attachments/{uuid.uuid4()}",
+                             headers=H(user_token))).status_code == 404
+    assert (await client.get(a["url"])).status_code == 401
+
+
+async def test_attachments_need_run_access(client, session_maker) -> None:
+    await _make_user(session_maker, "own@example.com", "ownpass1234", ROLE_USER)
+    await _make_user(session_maker, "mate@example.com", "matepass123", ROLE_USER)
+    own = await _token(client, "own@example.com", "ownpass1234")
+    mate = await _token(client, "mate@example.com", "matepass123")
+    repo = (await client.post("/repositories", headers=H(own), json={
+        "name": "priv", "source_type": "upload", "is_private": True})).json()
+    job = (await _make_job(client, own, repo["id"])).json()
+    run = (await client.post(f"/jobs/{job['id']}/run", headers=H(own))).json()
+    a = await _att(client, own, run["id"])
+    assert (await client.get(a["url"], headers=H(mate))).status_code in (403, 404)
+    assert (await _upload(client, mate, run["id"], PNG)).status_code in (403, 404)
+
+
+async def test_message_with_attachments(client, user_token, monkeypatch) -> None:
+    seen: list = []
+
+    async def _spy(question, context, backend=None, model=None, images=()):
+        seen.append(list(images))
+        return responder.ChatAnswer(reply="a login form", direction=None, model="spy")
+    monkeypatch.setattr(responder, "answer", _spy)
+    run = await _start_run(client, user_token)
+    a1 = await _att(client, user_token, run["id"], PNG, "one.png")
+    a2 = await _att(client, user_token, run["id"], JPEG, "two.jpg")
+    r = await client.post(f"/runs/{run['id']}/messages", headers=H(user_token),
+                          json={"text": "  ", "attachment_ids": [a1["id"], a2["id"]]})
+    assert r.status_code == 202, r.text
+    assert [x["id"] for x in r.json()["attachments"]] == [a1["id"], a2["id"]]
+    assert r.json()["text"] == ""
+    await _settle()
+    assert seen == [[responder.ChatImage("image/png", PNG), responder.ChatImage("image/jpeg", JPEG)]]
+    [m] = await _list(client, user_token, run["id"])
+    assert m["attachments"] == [a1, a2]
+    r = await _post(client, user_token, run["id"], "plain text")
+    assert r.json()["attachments"] == []
+    await _settle()
+    assert seen[-1] == []
+
+
+async def test_message_attachment_validation(client, user_token) -> None:
+    run = await _start_run(client, user_token)
+    url = f"/runs/{run['id']}/messages"
+    ids = [(await _att(client, user_token, run["id"]))["id"] for _ in range(5)]
+    assert (await client.post(url, headers=H(user_token), json={
+        "text": "x", "attachment_ids": ids})).status_code == 422            # more than 4
+    assert (await client.post(url, headers=H(user_token), json={
+        "text": "x", "attachment_ids": [ids[0], ids[0]]})).status_code == 422  # duplicate
+    assert (await client.post(url, headers=H(user_token), json={
+        "text": " ", "attachment_ids": []})).status_code == 422            # nothing at all
+    assert (await client.post(url, headers=H(user_token), json={
+        "text": "x", "extra": 1})).status_code == 422
+    await _settle()
+
+
+async def test_message_rejects_foreign_or_used_attachments(client, user_token, session_maker,
+                                                           ) -> None:
+    run = await _start_run(client, user_token)
+    other = await _start_run(client, user_token)
+    await _make_user(session_maker, "mate@example.com", "matepass123", ROLE_USER)
+    mate = await _token(client, "mate@example.com", "matepass123")
+    url = f"/runs/{run['id']}/messages"
+    used = await _att(client, user_token, run["id"])
+    assert (await client.post(url, headers=H(user_token), json={
+        "text": "first", "attachment_ids": [used["id"]]})).status_code == 202
+    foreign_run = await _att(client, user_token, other["id"])
+    foreign_user = await _att(client, mate, run["id"])
+    fresh = await _att(client, user_token, run["id"])
+    for bad in (used["id"], foreign_run["id"], foreign_user["id"], str(uuid.uuid4())):
+        r = await client.post(url, headers=H(user_token), json={
+            "text": "again", "attachment_ids": [fresh["id"], bad]})
+        assert r.status_code == 422, bad
+        assert r.json() == {"detail": BAD_ID}
+    await _settle()
+    msgs = await _list(client, user_token, run["id"])
+    assert len(msgs) == 1                          # nothing stored for the rejected ones
+    ok = await client.post(url, headers=H(user_token), json={
+        "text": "now", "attachment_ids": [fresh["id"]]})
+    assert ok.status_code == 202                   # fresh was not bound by the failures
+    await _settle()
+
+
+async def test_delete_run_removes_attachments(client, user_token, session_maker) -> None:
+    from src.webapi.models import RunMessageAttachment
+    run = await _start_run(client, user_token)
+    a = await _att(client, user_token, run["id"])
+    await _att(client, user_token, run["id"])  # an unbound one too
+    await client.post(f"/runs/{run['id']}/messages", headers=H(user_token),
+                      json={"text": "see", "attachment_ids": [a["id"]]})
+    await _settle()
+    path = _att_path(run["id"], a["id"])
+    assert os.path.exists(path)
+    r = await client.delete(f"/runs/{run['id']}", headers=H(user_token))
+    assert r.status_code == 204
+    assert not os.path.exists(os.path.dirname(path))
+    async with session_maker() as s:
+        assert (await s.scalars(select(RunMessageAttachment))).all() == []
+
+
+def test_attachment_uploader_fk_is_set_null() -> None:
+    from src.webapi.models import RunMessageAttachment
+    [fk] = RunMessageAttachment.__table__.c.created_by.foreign_keys
     assert fk.ondelete == "SET NULL"

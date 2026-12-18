@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType, type SVGProps } from "react";
+import { useCallback, useEffect, useState, type ComponentType, type SVGProps } from "react";
 import { Link, Outlet, useLocation, useNavigate, type Location } from "react-router-dom";
 import {
   Squares2X2Icon,
@@ -15,7 +15,10 @@ import {
   GlobeAltIcon,
   KeyIcon,
   UserCircleIcon,
+  ChevronDoubleLeftIcon,
+  ChevronDoubleRightIcon,
 } from "@heroicons/react/24/outline";
+import { RightPanelProvider } from "./RightPanel";
 import { useAuth } from "../auth/AuthContext";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { greyboxEnabled, useGreyboxConfig } from "../features/greybox/useGreyboxConfig";
@@ -88,28 +91,62 @@ function buildNav(isAdmin: boolean, greybox: boolean): NavGroup[] {
   ];
 }
 
-function SideNav({ groups, onNavigate }: { groups: NavGroup[]; onNavigate?: () => void }) {
+const NAV_COLLAPSED_KEY = "vigilo.nav.collapsed";
+
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(NAV_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The nav links. `collapsed` renders the 64 px icon rail: icons only, each link named by
+ * aria-label with the label as its tooltip, group headings replaced by a hairline.
+ */
+function SideNav({ groups, onNavigate, collapsed = false }: { groups: NavGroup[]; onNavigate?: () => void; collapsed?: boolean }) {
   const loc = useLocation();
   const newActive = loc.pathname === "/analyses/new";
   return (
     <>
-      <Link
-        to="/analyses/new"
-        onClick={onNavigate}
-        className={`btn-primary mb-4 w-full justify-center ${newActive ? "ring-2 ring-accent/30" : ""}`}
-        aria-current={newActive ? "page" : undefined}
-      >
-        <PlusIcon className="h-4 w-4" /> New analysis
-      </Link>
+      {collapsed ? (
+        <Link
+          to="/analyses/new"
+          onClick={onNavigate}
+          className={`btn-primary mb-4 h-9 w-full justify-center px-0 ${newActive ? "ring-2 ring-accent/30" : ""}`}
+          aria-current={newActive ? "page" : undefined}
+          aria-label="New analysis"
+          title="New analysis"
+        >
+          <PlusIcon className="h-5 w-5" aria-hidden="true" />
+        </Link>
+      ) : (
+        <Link
+          to="/analyses/new"
+          onClick={onNavigate}
+          className={`btn-primary mb-4 w-full justify-center ${newActive ? "ring-2 ring-accent/30" : ""}`}
+          aria-current={newActive ? "page" : undefined}
+        >
+          <PlusIcon className="h-4 w-4" /> New analysis
+        </Link>
+      )}
       <div className="flex flex-col gap-3">
         {groups.map((g, gi) => (
           <div key={g.heading ?? gi}>
-            {g.heading && (
-              <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wide text-slate" id={`nav-h-${gi}`}>
-                {g.heading}
-              </p>
-            )}
-            <ul className="flex flex-col gap-0.5" aria-labelledby={g.heading ? `nav-h-${gi}` : undefined}>
+            {g.heading &&
+              (collapsed ? (
+                <hr className="mx-2 mb-2 border-line" aria-hidden="true" />
+              ) : (
+                <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wide text-slate" id={`nav-h-${gi}`}>
+                  {g.heading}
+                </p>
+              ))}
+            <ul
+              className="flex flex-col gap-0.5"
+              aria-labelledby={g.heading && !collapsed ? `nav-h-${gi}` : undefined}
+              aria-label={g.heading && collapsed ? g.heading : undefined}
+            >
               {g.items.map((n) => {
                 const isActive = n.active(loc);
                 return (
@@ -118,14 +155,16 @@ function SideNav({ groups, onNavigate }: { groups: NavGroup[]; onNavigate?: () =
                       to={n.to}
                       onClick={onNavigate}
                       aria-current={isActive ? "page" : undefined}
+                      aria-label={collapsed ? n.label : undefined}
+                      title={collapsed ? n.label : undefined}
                       className={[
-                        "flex items-center gap-3 rounded-md py-2 text-sm transition",
-                        n.indent ? "pl-9 pr-3" : "px-3",
+                        "flex items-center rounded-md py-2 text-sm transition",
+                        collapsed ? "justify-center px-0" : n.indent ? "gap-3 pl-9 pr-3" : "gap-3 px-3",
                         isActive ? "bg-canvas font-medium text-ink" : "text-slate hover:bg-canvas hover:text-ink",
                       ].join(" ")}
                     >
-                      <n.icon className={n.indent ? "h-4 w-4" : "h-5 w-5"} aria-hidden="true" />
-                      {n.label}
+                      <n.icon className={n.indent && !collapsed ? "h-4 w-4" : collapsed && n.indent ? "h-[18px] w-[18px]" : "h-5 w-5"} aria-hidden="true" />
+                      {!collapsed && n.label}
                     </Link>
                   </li>
                 );
@@ -145,6 +184,19 @@ export function Shell() {
   const cfg = useGreyboxConfig();
   const groups = buildNav(user?.role === "admin", greyboxEnabled(cfg));
   const [menuOpen, setMenuOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [panelEl, setPanelEl] = useState<HTMLElement | null>(null);
+  const panelRef = useCallback((el: HTMLElement | null) => setPanelEl(el), []);
+
+  const toggleCollapsed = () =>
+    setCollapsed((c) => {
+      try {
+        localStorage.setItem(NAV_COLLAPSED_KEY, c ? "0" : "1");
+      } catch {
+        /* private mode: the choice lasts for this page only */
+      }
+      return !c;
+    });
 
   // Close the mobile menu on navigation and with Escape.
   useEffect(() => setMenuOpen(false), [location.pathname, location.search]);
@@ -157,7 +209,7 @@ export function Shell() {
 
   return (
     <div className="min-h-screen bg-canvas">
-      <header className="flex h-14 items-center justify-between border-b border-line bg-surface px-4 sm:px-6">
+      <header className="sticky top-0 z-40 flex h-14 items-center justify-between border-b border-line bg-surface px-4 sm:px-6">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -181,9 +233,27 @@ export function Shell() {
       <div className="flex">
         <nav
           aria-label="Main"
-          className="hidden min-h-[calc(100vh-3.5rem)] w-56 shrink-0 border-r border-line bg-surface p-3 md:block"
+          className={`sticky top-14 hidden h-[calc(100vh-3.5rem)] shrink-0 flex-col border-r border-line bg-surface md:flex ${collapsed ? "w-16" : "w-56"}`}
         >
-          <SideNav groups={groups} />
+          <div className={`min-h-0 flex-1 overflow-y-auto ${collapsed ? "px-2.5 py-3" : "p-3"}`}>
+            <SideNav groups={groups} collapsed={collapsed} />
+          </div>
+          <div className={`flex py-2 ${collapsed ? "justify-center" : "justify-end px-3"}`}>
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
+              title={collapsed ? "Expand navigation" : "Collapse navigation"}
+              aria-expanded={!collapsed}
+              className="rounded p-1 text-slate/70 transition hover:bg-canvas hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+            >
+              {collapsed ? (
+                <ChevronDoubleRightIcon className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <ChevronDoubleLeftIcon className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
         </nav>
         {menuOpen && (
           <div className="fixed inset-0 top-14 z-40 md:hidden">
@@ -194,10 +264,16 @@ export function Shell() {
           </div>
         )}
         <main className="min-w-0 flex-1 p-4 sm:p-8">
-          <ErrorBoundary key={location.pathname} label="this page">
-            <Outlet />
-          </ErrorBoundary>
+          <RightPanelProvider value={panelEl}>
+            <ErrorBoundary key={location.pathname} label="this page">
+              <Outlet />
+            </ErrorBoundary>
+          </RightPanelProvider>
         </main>
+        {/* Right-panel slot (see RightPanel.tsx): empty = zero width. On lg+ an open panel
+            sits here, sticky under the header, and pushes <main>; below lg the panel is a
+            fixed overlay drawer, so the slot keeps no width. */}
+        <div ref={panelRef} className="sticky top-14 h-[calc(100vh-3.5rem)] shrink-0 empty:hidden" />
       </div>
     </div>
   );

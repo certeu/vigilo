@@ -6,17 +6,27 @@
 run, it is signalled to the running workflow (``engine.send_direction``). Reading
 and asking need run access; redirecting a run needs the same right as cancelling
 it (run owner, job owner, admin).
+
+Images: ``POST /runs/{id}/attachments`` stores one PNG/JPEG/WebP/GIF (type sniffed
+from the bytes, never the client's word) under ``{uploads_dir}/run-chat/{run_id}/``
+— outside the agent-writable run workspace — and a message binds up to four of the
+analyst's own unused uploads in the same transaction as its insert. The chat model
+gets the current message's images; the agents do not (v1).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import tempfile
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse, Response
+from starlette.datastructures import UploadFile
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,12 +36,13 @@ from src.webapi.auth.deps import current_active_user
 from src.webapi.db import _session_maker, get_async_session
 from src.webapi.engine.base import DirectionUnsupported, ExecutionEngine
 from src.webapi.engine.provider import get_engine
-from src.webapi.models import RUN_TERMINAL, Job, Run, RunMessage, User
+from src.webapi.models import RUN_TERMINAL, Job, Run, RunMessage, RunMessageAttachment, User
 from src.webapi.routers.runs import _may_control
 from src.webapi.run_chat import responder
 from src.webapi.run_chat.context import build_context
 from src.webapi.run_chat.progress import direction_progress
-from src.webapi.schemas import RunMessageCreate, RunMessageRead
+from src.webapi.schemas import RunAttachmentRead, RunMessageCreate, RunMessageRead
+from src.webapi.settings import get_settings
 
 router = APIRouter(tags=["run-chat"])
 logger = logging.getLogger(__name__)
@@ -47,6 +58,18 @@ RUN_FINISHED = "the run has finished; directions can only be applied to a runnin
 ANSWER_DEADLINE_S = 4 * responder.TIMEOUT_S
 STALE_PENDING = timedelta(seconds=ANSWER_DEADLINE_S + 60)
 LOST_ANSWER = "The answer was lost (the API restarted); ask again or send it to the agents"
+
+MAX_ATTACHMENT_BYTES = 5_000_000
+UPLOADS_PER_WINDOW = 20  # per analyst per run
+UPLOAD_WINDOW = timedelta(minutes=10)
+MAX_FILENAME = 120
+BAD_IMAGE_TYPE = "Only PNG, JPEG, WebP or GIF images can be attached"
+BAD_ATTACHMENT = "Unknown or already used attachment"
+TOO_LARGE = "Images are limited to 5 MB"
+ONE_FILE = "Send one image in the multipart field 'file'"
+# Multipart framing around one file part: a declared body larger than the image
+# limit plus this is refused before it is parsed.
+_MULTIPART_SLACK = 64 * 1024
 
 # Background answers in flight (tests await them; shutdown can cancel them).
 PENDING_TASKS: set[asyncio.Task] = set()
@@ -72,6 +95,207 @@ async def _messages(session: AsyncSession, run_id: uuid.UUID) -> list[RunMessage
     )).all())
 
 
+# -- attachments -----------------------------------------------------------------------
+
+
+def sniff_image(data: bytes) -> str | None:
+    """The image type from the magic bytes. Only plain bitmaps: SVG can carry script."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def display_filename(name: str | None) -> str:
+    """Display-only name: the basename (either separator), control and format
+    characters (incl. bidi overrides) removed, at most MAX_FILENAME characters."""
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    clean = "".join(c for c in base if not unicodedata.category(c).startswith("C"))
+    return clean.strip()[:MAX_FILENAME]
+
+
+def _header_filename(name: str) -> str:
+    """The filename as a quoted-string header value: printable ASCII only."""
+    safe = "".join(c if 0x20 <= ord(c) < 0x7F and c not in '"\\;' else "_" for c in name)
+    return safe or "image"
+
+
+def _attachment_dir(run_id: uuid.UUID) -> str:
+    return os.path.join(get_settings().uploads_dir, "run-chat", str(run_id))
+
+
+def _attachment_path(run_id: uuid.UUID, attachment_id: uuid.UUID) -> str:
+    return os.path.join(_attachment_dir(run_id), str(attachment_id))
+
+
+def _store_attachment(run_id: uuid.UUID, attachment_id: uuid.UUID, data: bytes) -> None:
+    """Write the bytes 0600 via a temp file + rename (a half-written image is never
+    served); the per-run directory is 0700."""
+    d = _attachment_dir(run_id)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".upload-")  # created 0600
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, _attachment_path(run_id, attachment_id))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _load_attachment(run_id: uuid.UUID, attachment_id: uuid.UUID) -> bytes | None:
+    """The stored bytes, or None when missing (never follows a symlink)."""
+    try:
+        fd = os.open(_attachment_path(run_id, attachment_id),
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read(MAX_ATTACHMENT_BYTES + 1)
+
+
+def _remove_attachment(run_id: uuid.UUID, attachment_id: uuid.UUID) -> None:
+    try:
+        os.unlink(_attachment_path(run_id, attachment_id))
+    except OSError:
+        pass
+
+
+async def _attachments_by_message(session: AsyncSession, run_id: uuid.UUID,
+                                  message_ids: list[uuid.UUID] | None = None,
+                                  ) -> dict[uuid.UUID, list[RunMessageAttachment]]:
+    """Bound attachments of a run, per message, in upload order."""
+    q = (select(RunMessageAttachment)
+         .where(RunMessageAttachment.run_id == run_id,
+                RunMessageAttachment.message_id.is_not(None))
+         .order_by(RunMessageAttachment.created_at, RunMessageAttachment.id))
+    if message_ids is not None:
+        q = q.where(RunMessageAttachment.message_id.in_(message_ids))
+    out: dict[uuid.UUID, list[RunMessageAttachment]] = {}
+    for a in (await session.scalars(q)).all():
+        out.setdefault(a.message_id, []).append(a)
+    return out
+
+
+async def _bind_attachments(session: AsyncSession, run_id: uuid.UUID, user: User,
+                            msg: RunMessage, ids: list[uuid.UUID]) -> bool:
+    """Bind the analyst's own unused uploads of this run to ``msg``, in the caller's
+    transaction. One conditional update: a concurrent message racing for the same
+    upload binds fewer rows, and the caller rolls back."""
+    if not ids:
+        return True
+    res = await session.execute(
+        update(RunMessageAttachment)
+        .where(RunMessageAttachment.id.in_(ids), RunMessageAttachment.run_id == run_id,
+               RunMessageAttachment.created_by == user.id,
+               RunMessageAttachment.message_id.is_(None))
+        .values(message_id=msg.id)
+        .execution_options(synchronize_session=False)
+    )
+    return res.rowcount == len(ids)
+
+
+def _load_images(atts: list[RunMessageAttachment]) -> tuple[responder.ChatImage, ...]:
+    """A message's images for the chat model (a file missing on disk is skipped)."""
+    out = []
+    for a in atts:
+        data = _load_attachment(a.run_id, a.id)
+        if data is None:
+            logger.warning("run chat: attachment %s of run %s is missing on disk", a.id, a.run_id)
+            continue
+        out.append(responder.ChatImage(a.content_type, data))
+    return tuple(out)
+
+
+@router.post("/runs/{run_id}/attachments", response_model=RunAttachmentRead,
+             status_code=status.HTTP_201_CREATED)
+async def upload_attachment(
+    run_id: uuid.UUID,
+    request: Request,
+    user: User = Depends(current_active_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> Any:
+    """Store one image for a later message (multipart field ``file``). The body is
+    parsed here, after the access and size checks, not before them by FastAPI."""
+    await _run_or_404(session, user, run_id)
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_ATTACHMENT_BYTES + _MULTIPART_SLACK:
+        raise HTTPException(status_code=413, detail=TOO_LARGE)
+    since = datetime.now(timezone.utc) - UPLOAD_WINDOW
+    recent = await session.scalar(
+        select(func.count()).select_from(RunMessageAttachment)
+        .where(RunMessageAttachment.run_id == run_id,
+               RunMessageAttachment.created_by == user.id,
+               RunMessageAttachment.created_at >= since)
+    )
+    if (recent or 0) >= UPLOADS_PER_WINDOW:
+        return JSONResponse(
+            status_code=429, headers={"Retry-After": "600"},
+            content={"detail": f"At most {UPLOADS_PER_WINDOW} images per 10 minutes"},
+        )
+    try:
+        form = await request.form(max_files=1, max_fields=1)
+    except Exception:  # malformed multipart, or more than one part
+        raise HTTPException(status_code=422, detail=ONE_FILE) from None
+    try:
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise HTTPException(status_code=422, detail=ONE_FILE)
+        data = await upload.read(MAX_ATTACHMENT_BYTES + 1)  # never more than the cap + 1
+        filename = display_filename(upload.filename)
+    finally:
+        await form.close()
+    if not data:
+        raise HTTPException(status_code=422, detail="The image is empty")
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail=TOO_LARGE)
+    content_type = sniff_image(data)
+    if content_type is None:
+        raise HTTPException(status_code=415, detail=BAD_IMAGE_TYPE)
+    att = RunMessageAttachment(id=uuid.uuid4(), run_id=run_id, created_by=user.id,
+                               filename=filename, content_type=content_type, size=len(data))
+    await asyncio.to_thread(_store_attachment, run_id, att.id, data)
+    try:
+        session.add(att)
+        await session.commit()
+    except BaseException:
+        await asyncio.to_thread(_remove_attachment, run_id, att.id)
+        raise
+    await session.refresh(att)
+    return RunAttachmentRead.from_model(att)
+
+
+@router.get("/runs/{run_id}/attachments/{attachment_id}")
+async def read_attachment(
+    run_id: uuid.UUID,
+    attachment_id: uuid.UUID,
+    user: User = Depends(current_active_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> Response:
+    await _run_or_404(session, user, run_id)
+    att = await session.get(RunMessageAttachment, attachment_id)
+    if att is None or att.run_id != run_id:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    data = await asyncio.to_thread(_load_attachment, run_id, attachment_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return Response(content=data, media_type=att.content_type, headers={
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": f'inline; filename="{_header_filename(att.filename)}"',
+        "Cache-Control": "private, max-age=3600",
+    })
+
+
 def _suggest_send(m: RunMessage, status: str, viewer: uuid.UUID | None) -> bool:
     # Only the author may forward their own words to the agents.
     if m.direction or m.created_by != viewer:
@@ -88,8 +312,11 @@ def _lost(m: RunMessage, now: datetime) -> bool:
     return m.status == "pending" and now - created > STALE_PENDING
 
 
-def _read(run: Run, msgs: list[RunMessage], viewer: uuid.UUID | None) -> list[RunMessageRead]:
+def _read(run: Run, msgs: list[RunMessage], viewer: uuid.UUID | None,
+          attachments: dict[uuid.UUID, list[RunMessageAttachment]] | None = None,
+          ) -> list[RunMessageRead]:
     """Messages with their direction progress (blocking: reads events.jsonl)."""
+    attachments = attachments or {}
     progress = direction_progress(run, msgs)
     now = datetime.now(timezone.utc)
     out = []
@@ -97,7 +324,8 @@ def _read(run: Run, msgs: list[RunMessage], viewer: uuid.UUID | None) -> list[Ru
         lost = _lost(m, now)
         status = "failed" if lost else m.status
         read = RunMessageRead.from_model(m, progress.get(str(m.id)),
-                                       _suggest_send(m, status, viewer))
+                                       _suggest_send(m, status, viewer),
+                                       attachments.get(m.id, ()))
         out.append(read.model_copy(update={"status": "failed", "error": LOST_ANSWER})
                    if lost else read)
     return out
@@ -111,7 +339,8 @@ async def list_messages(
 ) -> list[RunMessageRead]:
     run = await _run_or_404(session, user, run_id)
     msgs = await _messages(session, run_id)
-    return await asyncio.to_thread(_read, run, msgs, user.id)
+    atts = await _attachments_by_message(session, run_id)
+    return await asyncio.to_thread(_read, run, msgs, user.id, atts)
 
 
 @router.post("/runs/{run_id}/messages", response_model=RunMessageRead,
@@ -142,12 +371,18 @@ async def post_message(
         created_by_name=user.email, status="pending",
     )
     session.add(msg)
+    await session.flush()
+    if not await _bind_attachments(session, run_id, user, msg, body.attachment_ids):
+        # One answer for unknown, foreign and already used ids: no oracle.
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=BAD_ATTACHMENT)
     await session.commit()
     await session.refresh(msg)
+    atts = (await _attachments_by_message(session, run_id, [msg.id])).get(msg.id, [])
     task = asyncio.create_task(_respond(factory, engine, msg.id, may_control))
     PENDING_TASKS.add(task)
     task.add_done_callback(PENDING_TASKS.discard)
-    return RunMessageRead.from_model(msg, None)
+    return RunMessageRead.from_model(msg, None, attachments=atts)
 
 
 @router.post("/runs/{run_id}/messages/{message_id}/direction", response_model=RunMessageRead)
@@ -173,7 +408,8 @@ async def send_anyway(
         raise HTTPException(status_code=409, detail="The chat agent is still answering this message")
     await _apply_direction(session, engine, run, msg, responder.direction_from_text(msg.text), True)
     await session.commit()
-    return (await asyncio.to_thread(_read, run, [msg], user.id))[0]
+    atts = await _attachments_by_message(session, run_id, [msg.id])
+    return (await asyncio.to_thread(_read, run, [msg], user.id, atts))[0]
 
 
 def direction_id(msg: RunMessage) -> str:
@@ -258,11 +494,14 @@ async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
                        if m.id != msg.id and m.created_at <= msg.created_at][-HISTORY_WINDOW:]
             choice = await _model_choice(session, job)
             question, requester = msg.text, msg.created_by
+            atts = (await _attachments_by_message(session, run.id, [msg.id])).get(msg.id, [])
+            images = await asyncio.to_thread(_load_images, atts)
             session.expunge_all()  # read-only snapshots for build_context
         context = await asyncio.to_thread(build_context, run, job, history, requester)
         try:
-            ans = await asyncio.wait_for(responder.answer(question, context, model=choice),
-                                         ANSWER_DEADLINE_S)
+            ans = await asyncio.wait_for(
+                responder.answer(question, context, model=choice, images=images),
+                ANSWER_DEADLINE_S)
             failure = None
         except responder.ChatUnavailable as exc:
             ans, failure = None, redact(str(exc))[:500]

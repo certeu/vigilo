@@ -172,7 +172,7 @@ export function repliedIds(messages: readonly RunMessage[]): string[] {
   return messages.filter(hasReply).map((m) => m.id);
 }
 
-/** Replies not yet seen in the open dock. */
+/** Replies not yet seen in the open chat panel. */
 export function unreadCount(messages: readonly RunMessage[], seen: ReadonlySet<string>): number {
   return messages.reduce((n, m) => n + (hasReply(m) && !seen.has(m.id) ? 1 : 0), 0);
 }

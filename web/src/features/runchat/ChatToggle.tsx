@@ -1,7 +1,7 @@
 import { forwardRef } from "react";
 import { ChatBubbleLeftEllipsisIcon } from "@heroicons/react/24/outline";
 
-/** Header toggle for the run chat dock, with a badge counting chat replies not yet seen. */
+/** Header toggle for the run chat panel, with a badge counting chat replies not yet seen. */
 export const ChatToggle = forwardRef<
   HTMLButtonElement,
   { open: boolean; onToggle: () => void; unread: number; terminal: boolean; count: number }

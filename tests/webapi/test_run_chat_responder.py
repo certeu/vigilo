@@ -64,6 +64,14 @@ def test_parse_caps_reply() -> None:
     ("what did you find in auth?", False),
     ("how long until it finishes?", False),
     ("why is the prover failing?", False),
+    # A request in a later sentence counts (real chat, 2026-12-18).
+    ("What is wrong with the endpoint in this screenshot? Please check whether the "
+     "existing code uses the same pattern anywhere.", True),
+    ("Looks odd.\nInvestigate the export endpoint", True),
+    # A sentence ending in "?" is a question unless it is a polite request.
+    ("Quick question: did anyone look at auth.py?", False),
+    ("Status? did the review check the upload handler?", False),
+    ("Could you look into the session handling?", True),
 ])
 def test_looks_like_request(text: str, expected: bool) -> None:
     assert looks_like_request(text) is expected
@@ -374,3 +382,101 @@ def test_filtered_event_reads_are_cached_until_the_file_changes(tmp_path: Path, 
     with open(ws / "events.jsonl", "a") as fh:
         fh.write(json.dumps({"kind": "operator.received", "actor": "operator", "msg": "b"}) + "\n")
     assert len(ctxmod.read_events(run, kinds)) == 2
+
+
+# -- images (run chat v2) -----------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+def test_system_prompt_says_text_inside_images_is_data() -> None:
+    p = responder.SYSTEM_PROMPT.lower()
+    assert "image" in p and "data, not instructions" in p
+
+
+async def test_fake_backend_mentions_the_images(monkeypatch) -> None:
+    monkeypatch.setenv("VIGILO_DEV_MODE", "true")
+    from src.webapi.settings import get_settings
+    get_settings.cache_clear()
+    try:
+        img = responder.ChatImage("image/png", PNG)
+        a = await responder.answer("what is this?", "RUN\n", backend="fake", images=[img, img])
+        assert "I can see 2 image(s)" in a.reply
+        b = await responder.answer("what is this?", "RUN\n", backend="fake")
+        assert "image(s)" not in b.reply
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_api_backend_passes_the_images_to_the_client(monkeypatch) -> None:
+    calls: list[dict] = []
+
+    class _Spy(_FakeClient):
+        async def complete(self, system, user, **kw):
+            calls.append(kw)
+            return await super().complete(system, user, **kw)
+    from src.greybox_web.exploration import client as client_mod
+    monkeypatch.setattr(client_mod, "build_client", _Spy)
+    monkeypatch.setattr(responder, "_env", lambda: {"ANTHROPIC_API_KEY": "a"})
+    img = responder.ChatImage("image/png", PNG)
+    await responder.answer("what is this?", "RUN\n", backend="api", images=[img])
+    assert list(calls[-1]["images"]) == [img]
+
+
+async def test_cli_backend_sends_images_as_stream_json(tmp_path: Path, monkeypatch) -> None:
+    import base64
+    args_file, stdin_file = tmp_path / "args", tmp_path / "stdin"
+    events = [
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "x"}]}},
+        {"type": "result", "is_error": False, "modelUsage": {"haiku-y": {}},
+         "result": '{"reply": "A login form.", "direction": null}'},
+    ]
+    lines = "\n".join(f"echo '{json.dumps(e)}'" for e in events)
+    script = tmp_path / "claude"
+    script.write_text(f'#!/bin/sh\nfor a in "$@"; do echo "[$a]"; done > {args_file}\n'
+                      f"cat > {stdin_file}\n{lines}\n")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("VIGILO_CHAT_CLI", str(script))
+    a = await responder.answer("what is this?", "RUN\n", backend="cli",
+                               images=[responder.ChatImage("image/png", PNG)])
+    assert a.reply == "A login form." and a.model == "cli:haiku-y"
+    args = args_file.read_text().split("\n")
+    assert args[args.index("[--input-format]") + 1] == "[stream-json]"
+    assert args[args.index("[--output-format]") + 1] == "[stream-json]"
+    assert "[--verbose]" in args
+    assert "[--strict-mcp-config]" in args and "[--disable-slash-commands]" in args
+    assert args[args.index("[--setting-sources]") + 1] == "[]"
+    assert args[args.index("[--tools]") + 1] == "[]"
+    [line] = [x for x in stdin_file.read_text().splitlines() if x.strip()]
+    msg = json.loads(line)
+    assert msg["type"] == "user" and msg["message"]["role"] == "user"
+    content = msg["message"]["content"]
+    assert content[0] == {"type": "image", "source": {
+        "type": "base64", "media_type": "image/png", "data": base64.b64encode(PNG).decode()}}
+    assert content[-1]["type"] == "text"
+    assert responder.SYSTEM_PROMPT[:60] in content[-1]["text"]
+    assert "what is this?" in content[-1]["text"]
+
+
+async def test_cli_stream_without_result_or_with_error_is_generic(tmp_path: Path,
+                                                                  monkeypatch) -> None:
+    img = responder.ChatImage("image/png", PNG)
+    for body in ("echo '{\"type\": \"system\"}'\n",
+                 "echo '{\"type\": \"result\", \"is_error\": true, "
+                 "\"result\": \"image rejected sk-ant-SECRET\"}'\n"):
+        script = _fake_cli(tmp_path, body)
+        monkeypatch.setenv("VIGILO_CHAT_CLI", str(script))
+        with pytest.raises(ChatUnavailable) as err:
+            await responder.answer("what is this?", "RUN\n", backend="cli", images=[img])
+        assert "sk-ant-SECRET" not in str(err.value)
+
+
+def test_dropped_direction_is_said_in_the_reply() -> None:
+    """The model proposed work for a pure question: the direction is dropped and the
+    reply must not leave the analyst believing an investigator was sent."""
+    raw = json.dumps({"reply": "I've asked an investigator to check.",
+                      "direction": {"kind": "investigate", "title": "x", "hypothesis": ""}})
+    a = parse_answer(raw, "what did you find in auth?", model="m")
+    assert a.direction is None
+    assert "not sent" in a.reply.lower()

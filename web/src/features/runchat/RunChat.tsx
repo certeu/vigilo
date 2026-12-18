@@ -1,8 +1,9 @@
 // The white-box run chat on RunDetail: the header toggle (rendered in place) plus the
-// floating dock (portal). Owns the open state and which replies have been seen.
+// chat panel (portaled into the shell's right column). Owns the open state and which
+// replies have been seen.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatToggle } from "./ChatToggle";
-import { RunChatDock } from "./RunChatDock";
+import { RunChatPanel } from "./RunChatPanel";
 import { repliedIds, unreadCount } from "./chatModel";
 import type { ActivityEntry } from "./types";
 import { useRunMessages } from "./useRunMessages";
@@ -13,7 +14,7 @@ export function RunChat({ runId, terminal, activity }: { runId: string; terminal
   const [open, setOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   // Replies already seen. Seeded with the replies present at first load so a page reload
-  // does not flag old answers as new; afterwards a reply counts as seen once the dock shows it.
+  // does not flag old answers as new; afterwards a reply counts as seen once the panel shows it.
   const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
   const seeded = useRef(false);
 
@@ -36,7 +37,7 @@ export function RunChat({ runId, terminal, activity }: { runId: string; terminal
   return (
     <>
       <ChatToggle ref={toggleRef} open={open} onToggle={toggle} unread={unread} terminal={terminal} count={messages.length} />
-      <RunChatDock open={open} onClose={close} terminal={terminal} chat={chat} activity={activity} />
+      <RunChatPanel runId={runId} open={open} onClose={close} terminal={terminal} chat={chat} activity={activity} />
     </>
   );
 }
