@@ -17,6 +17,7 @@ import logging
 import os
 import time
 
+from src.webapi.engine.base import OPERATOR_SIGNAL, DirectionUnsupported
 from src.webapi.engine.common import (
     build_workflow_input,
     capture_source_info,
@@ -159,6 +160,13 @@ class TemporalEngine:
 
     async def refresh(self, run: Run) -> None:
         await refresh_run(run, self._client)
+
+    async def send_direction(self, run: Run, direction: dict) -> None:
+        """Signal an analyst direction to the run's workflow (its operator lane)."""
+        if not run.workflow_id:
+            raise DirectionUnsupported("the run has no workflow yet")
+        client = await self._client()
+        await client.get_workflow_handle(run.workflow_id).signal(OPERATOR_SIGNAL, direction)
 
     async def cancel(self, run: Run) -> None:
         if not run.workflow_id:

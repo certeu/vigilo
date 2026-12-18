@@ -5,6 +5,8 @@ the API, run lifecycle, and UI can be exercised end-to-end without infrastructur
 """
 from __future__ import annotations
 
+import os
+
 from src.webapi.models import (
     RUN_CANCELLED,
     RUN_RUNNING,
@@ -23,6 +25,7 @@ class FakeEngine:
     def __init__(self) -> None:
         self.started: list[str] = []
         self.cancelled: list[str] = []
+        self.directions: list[tuple[str, dict]] = []
 
     async def start(self, run: Run, job: Job, repo: Repository) -> None:
         self.started.append(str(run.id))
@@ -35,6 +38,19 @@ class FakeEngine:
         self.cancelled.append(str(run.id))
         if run.status not in RUN_TERMINAL:
             run.status = RUN_CANCELLED
+
+    async def send_direction(self, run: Run, direction: dict) -> None:
+        """Record the direction and log ``operator.received`` the way the real
+        workflow would, so dev mode and the E2E suite show a direction's progress."""
+        from src.audit.events import OPERATOR_RECEIVED, EventLog
+
+        self.directions.append((str(run.id), direction))
+        workspace = os.path.join(run.data_dir, "repo", ".vigilo", run.session_id)
+        EventLog(workspace, run.session_id).operator(
+            OPERATOR_RECEIVED, str(direction.get("id") or ""),
+            f"received (fake engine): {direction.get('title') or direction.get('guidance') or ''}",
+            lead_id="L-900",
+        )
 
     async def refresh(self, run: Run) -> None:
         # No-op: fake runs stay in whatever state start()/cancel() left them.

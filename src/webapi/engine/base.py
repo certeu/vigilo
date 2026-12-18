@@ -14,6 +14,13 @@ from src.types.stages import stages_for_preset
 from src.webapi.models import Job, Repository, Run
 
 
+class DirectionUnsupported(RuntimeError):
+    """The engine cannot deliver an analyst direction to this run."""
+
+
+OPERATOR_SIGNAL = "operator_direction"  # see src/temporal/operator_lane.py
+
+
 @runtime_checkable
 class ExecutionEngine(Protocol):
     """Launch/observe/cancel a pipeline run. Implementations MUTATE the passed
@@ -25,6 +32,11 @@ class ExecutionEngine(Protocol):
     async def cancel(self, run: Run) -> None: ...
 
     async def refresh(self, run: Run) -> None: ...
+
+    # Optional (the run chat checks with getattr): deliver an analyst direction
+    # (src/temporal/operator_lane.py payload) to the running workflow. Raises
+    # DirectionUnsupported when this engine/run cannot take one.
+    # async def send_direction(self, run: Run, direction: dict) -> None: ...
 
 
 def new_run_identity() -> tuple[uuid.UUID, str, str]:
