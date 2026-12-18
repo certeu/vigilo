@@ -35,8 +35,8 @@ PAIRS: tuple[tuple[str, str], ...] = (
 )
 
 WSTG_CREDS = "https://wstg.owasp.org/latest/08-Authentication/01-Default_Credentials"
-WSTG_AUTHZ = ("https://wstg.owasp.org/latest/05-Authorization/"
-              "02-Testing-for-IDOR")
+WSTG_AUTHZ = ("https://wstg.owasp.org/latest/09-Authorization/"
+              "04-Insecure_Direct_Object_References")
 
 
 def cookie_from_response(resp: HttpResponse) -> str | None:
