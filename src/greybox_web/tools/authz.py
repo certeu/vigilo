@@ -46,8 +46,8 @@ REMEDIATION = {
                           "users' records by changing an identifier.",
 }
 
-WSTG_AUTHZ = ("https://wstg.owasp.org/latest/05-Authorization/"
-              "02-Testing-for-IDOR")
+WSTG_AUTHZ = ("https://wstg.owasp.org/latest/09-Authorization/"
+              "04-Insecure_Direct_Object_References")
 
 HINTS = [
     {
