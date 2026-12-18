@@ -257,17 +257,22 @@ async def test_context_given_to_responder_has_history(client, user_token, monkey
     assert json.dumps("x")  # keep json import used
 
 
-async def test_suggest_send_only_for_unhandled_requests(client, user_token, monkeypatch) -> None:
+async def test_send_to_agents_offered_for_your_messages_that_sent_nothing(
+        client, user_token, session_maker, monkeypatch) -> None:
+    """The model decides what becomes work; whenever it sent nothing, the author can
+    still send the message to the agents themselves, whatever its wording."""
     async def _no_direction(question, context, backend=None, model=None, images=()):
         return responder.ChatAnswer(reply="ok", direction=None, model="spy")
     monkeypatch.setattr(responder, "answer", _no_direction)
     run = await _start_run(client, user_token)
     await _post(client, user_token, run["id"], "what did you find?")
-    await _post(client, user_token, run["id"], "please check the upload handler")
+    await _post(client, user_token, run["id"], "You can pay some attention to chat privacy")
     await _settle()
     q, req = await _list(client, user_token, run["id"])
-    assert q["suggest_send"] is False
-    assert req["suggest_send"] is True
+    assert q["suggest_send"] is True and req["suggest_send"] is True
+    await _make_user(session_maker, "mate@example.com", "matepass123", ROLE_USER)
+    mate = await _token(client, "mate@example.com", "matepass123")
+    assert [m["suggest_send"] for m in await _list(client, mate, run["id"])] == [False, False]
     await client.post(f"/runs/{run['id']}/messages/{req['id']}/direction", headers=H(user_token))
     _, req = await _list(client, user_token, run["id"])
     assert req["suggest_send"] is False

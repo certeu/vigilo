@@ -159,9 +159,9 @@ export function isInFlight(m: Pick<RunMessage, "status" | "progress">): boolean 
 }
 
 /**
- * Whether to offer "Send to the agents anyway": the server suggests it (the chat agent
- * failed, or the message reads like a request that did not become a direction) and the
- * run can still take directions.
+ * Whether to offer "Send to the agents": the server suggests it on the viewer's own
+ * messages that sent nothing (the model decided it was not a request, or the chat agent
+ * failed) and the run can still take directions.
  */
 export function canSendAnyway(m: Pick<RunMessage, "suggest_send">, terminal: boolean): boolean {
   return !terminal && m.suggest_send === true;

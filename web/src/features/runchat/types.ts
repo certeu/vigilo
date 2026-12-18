@@ -51,7 +51,7 @@ export interface RunMessage {
   direction_state: "sent" | "not_applied" | null;
   direction_note: string | null;
   progress: DirectionProgress | null;
-  /** Offer "Send to the agents anyway" (chat agent failed, or an unhandled request). */
+  /** Offer "Send to the agents" (your own message that sent nothing to the agents). */
   suggest_send?: boolean;
   /** Images attached to the message, in upload order (absent on older servers). */
   attachments?: RunAttachment[];

@@ -71,6 +71,25 @@ test("run chat: question answered, request becomes a direction, guidance noted",
   await expect(page.getByRole("complementary", { name: "Run chat" }).getByText("New investigation")).toBeVisible();
 });
 
+test("run chat: a message the model did not send can be sent to the agents by its author", async ({ page, request }) => {
+  const runId = await startRun(request, await token(request));
+  await login(page);
+  await page.goto(`/runs/${runId}`);
+  await page.getByRole("button", { name: /^Chat/ }).click();
+  const dock = page.getByRole("complementary", { name: "Run chat" });
+  const box = dock.getByPlaceholder(/Ask about this run/);
+  await box.fill("The session cookie looks weak to me.");
+  await box.press("Enter");
+  await expect(dock.getByText(/\(fake model\) The run is at stage/)).toBeVisible();
+  // A quiet action on the analyst's own message, not a call to action.
+  const send = dock.getByRole("button", { name: "Send to the agents", exact: true });
+  await expect(send).toBeVisible();
+  await send.click();
+  await expect(dock.getByText("New investigation")).toBeVisible();
+  await expect(dock.getByText(/Received · L-900/)).toBeVisible();
+  await expect(send).toHaveCount(0);
+});
+
 test("run chat: a finished run answers questions but applies no direction", async ({ page, request }) => {
   const t = await token(request);
   const runId = await startRun(request, t);

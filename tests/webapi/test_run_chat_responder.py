@@ -36,11 +36,18 @@ def test_parse_fenced_json_with_direction() -> None:
     }
 
 
-def test_parse_drops_direction_for_a_pure_question() -> None:
-    # Repository text could talk the model into proposing work: only the
-    # analyst's own request can create a direction.
-    text = '{"reply": "Auth has VG-001.", "direction": {"kind": "investigate", "title": "x"}}'
-    assert parse_answer(text, "what did you find in auth?").direction is None
+def test_the_model_decides_what_is_a_request() -> None:
+    """No keyword gate over the model: any phrasing it reads as a request is sent
+    (real chat, 2026-12-18: "You can pay some attention to…" was dropped)."""
+    text = json.dumps({"reply": "I've asked an investigator to check chat privacy.",
+                       "direction": {"kind": "investigate", "title": "Chat privacy",
+                                     "hypothesis": "Chats may be readable by other users"}})
+    q = ("You can pay some attention to the privacy of the chats, it looks like some of "
+         "the chats may be accessible to other users")
+    a = parse_answer(text, q)
+    assert a.direction is not None and a.direction["title"] == "Chat privacy"
+    assert a.direction["guidance"] == q          # the agents get the analyst's own words
+    assert a.reply == "I've asked an investigator to check chat privacy."
 
 
 def test_parse_unknown_kind_dropped_and_plain_text_kept() -> None:
@@ -470,13 +477,3 @@ async def test_cli_stream_without_result_or_with_error_is_generic(tmp_path: Path
         with pytest.raises(ChatUnavailable) as err:
             await responder.answer("what is this?", "RUN\n", backend="cli", images=[img])
         assert "sk-ant-SECRET" not in str(err.value)
-
-
-def test_dropped_direction_is_said_in_the_reply() -> None:
-    """The model proposed work for a pure question: the direction is dropped and the
-    reply must not leave the analyst believing an investigator was sent."""
-    raw = json.dumps({"reply": "I've asked an investigator to check.",
-                      "direction": {"kind": "investigate", "title": "x", "hypothesis": ""}})
-    a = parse_answer(raw, "what did you find in auth?", model="m")
-    assert a.direction is None
-    assert "not sent" in a.reply.lower()

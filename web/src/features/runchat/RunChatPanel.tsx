@@ -474,6 +474,20 @@ function UserMessage({
       <p className="mt-1 flex flex-wrap items-center justify-end gap-x-1.5 text-[11px] text-slate">
         <span>{m.created_by_name || "analyst"}</span>·<time dateTime={m.created_at}>{clockTime(m.created_at)}</time>
         {!d && chip && <>· <Chip {...chip} /></>}
+        {canSendAnyway(m, terminal) && m.status !== "failed" && (
+          <>
+            ·
+            <button
+              type="button"
+              className="rounded font-medium text-slate underline-offset-2 hover:text-hint-ink hover:underline disabled:opacity-60"
+              onClick={onSendAnyway}
+              disabled={busy}
+              title="The chat agent did not send this to the agents. Send it as work for them."
+            >
+              {busy ? "Sending…" : "Send to the agents"}
+            </button>
+          </>
+        )}
       </p>
       {d && (
         <div className="mt-1.5 w-full rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-card">
@@ -483,7 +497,7 @@ function UserMessage({
         </div>
       )}
       {m.status === "failed" && m.error && <p className="mt-0.5 text-right text-[11px] text-severity-critical">{m.error}</p>}
-      {canSendAnyway(m, terminal) && (
+      {canSendAnyway(m, terminal) && m.status === "failed" && (
         <button
           type="button"
           className="mt-1 rounded border border-hint-line bg-surface px-2 py-0.5 text-[11px] font-medium text-hint-ink hover:bg-hint-soft disabled:opacity-60"

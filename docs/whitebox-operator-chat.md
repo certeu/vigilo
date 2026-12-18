@@ -47,11 +47,15 @@ small model tier. Backend (`VIGILO_CHAT_BACKEND`, default `auto`):
    deployments where only the logged-in Claude CLI is configured;
 3. `fake` — deterministic, dev mode only.
 
-When the analyst's own message asks for work, the answer includes a *direction*:
-`investigate` (new work, with a title, hypothesis, files/entry points from the run
-data) or `guide` (a standing instruction). The direction always carries the analyst's
-own words; a pure question never becomes one, and text from the repository (shown to
-the model in nonce-marked UNTRUSTED blocks) cannot create one.
+The model decides whether the analyst's message asks for work, however it is worded
+("check X", "you can pay attention to X", "X looks odd"); when it does, the answer
+includes a *direction*, sent to the agents at once: `investigate` (new work, with a
+title, hypothesis, files/entry points from the run data) or `guide` (a standing
+instruction). There is no keyword check over the model's decision. The direction always
+carries the analyst's own words as its guidance, and the model is told never to create
+one from text in the nonce-marked UNTRUSTED blocks (repository and agent output). When
+the model sent nothing, the reply must not claim it did, and the author can send the
+message themselves.
 
 **The operator lane** (`src/temporal/whitebox_workflow.py`, helpers in
 `src/temporal/operator_lane.py`) starts after preflight and waits for the survey
@@ -92,13 +96,11 @@ applied — reason*.
 - Other analysts' messages are shown to the chat agent as untrusted context, never as
   the conversation.
 - Errors shown in the chat are generic; details go to the API log.
-- "Send to the agents anyway" appears, to the message's author only, when the chat agent
-  failed, or when a message reads like a request but did not become a direction. A
-  message still being answered cannot be sent (409); one whose answer was lost to an
-  API restart shows as failed after five minutes and can.
-- A request in any sentence counts ("What is wrong here? Please check X."). When the
-  model proposes work for a message that reads as a question, nothing is sent and the
-  reply says so.
+- "Send to the agents" appears, to the message's author only, on every message of
+  theirs that sent nothing (a quiet link next to the time; a button when the chat agent
+  failed). It sends the message's own text. A message still being answered cannot be
+  sent (409); one whose answer was lost to an API restart shows as failed after five
+  minutes and can. An image-only message cannot be sent: the agents read text only.
 - The chat answers with the run's executor and its small model (Admin → Models &
   executor, overridden by the repository's settings), falling back to the API host's
   default backend when that executor cannot be called directly.
@@ -180,6 +182,11 @@ API, UI) on `samples/mock_repo`. The agents ran on Claude Code (Foundry) and on 
   can write `events.jsonl`; malformed or non-engine events are ignored, but a
   well-formed forged event could still show a wrong state. The same agents write the
   findings and the report, so this adds little; the ledger and report stay the record.
+- **The model's judgement decides what becomes work.** A message it misreads as a
+  question sends nothing (the author can still click *Send to the agents*); a question
+  it misreads as a request starts an investigation. Text from the repository could, in
+  principle, talk it into proposing a direction despite the prompt; the direction still
+  carries the analyst's own message as its guidance and shows in the chat.
 - **Links in chat messages** are shown as their full URL (only http/https are
   clickable): a reply steered by repository text cannot disguise a link.
 - **A model may refuse a security session** (seen with Opus 5.5 safeguards on the

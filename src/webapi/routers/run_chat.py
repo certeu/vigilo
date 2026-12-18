@@ -353,10 +353,12 @@ async def read_attachment(
 
 
 def _suggest_send(m: RunMessage, status: str, viewer: uuid.UUID | None) -> bool:
-    # Only the author may forward their own words to the agents.
+    """Offer "Send to the agents" on the viewer's own messages that sent nothing: the
+    model decides what is a request, the analyst can always overrule it. Only the
+    author may forward their words; the agents read text only."""
     if m.direction or m.created_by != viewer or not m.text.strip():
         return False
-    return status == "failed" or (status == "replied" and responder.looks_like_request(m.text))
+    return status in ("replied", "failed")
 
 
 def _lost(m: RunMessage, now: datetime) -> bool:
