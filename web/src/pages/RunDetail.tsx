@@ -12,6 +12,7 @@ import { NO_IMAGES, ReportView } from "../features/report/ReportView";
 import { ReportDownload } from "../features/report/ReportDownload";
 import type { ReportViewData } from "../features/report/model";
 import { followLogStream, type LogStreamState } from "./runLogStream";
+import { runStagesLabel, stepsForStages } from "./jobStages";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 
@@ -242,9 +243,10 @@ export function RunDetail() {
 
   // Resolve the rail steps for this preset and the active step from current_phase,
   // both via the backend config (no hardcoded phase list or name guessing).
-  const preset = job?.stage_preset ?? "full";
+  // The run's own stages: its job may have been edited since.
+  const preset = run.stage_preset ?? job?.stage_preset ?? "full";
   const railSteps: RailPhase[] = rail
-    ? (rail.presets[preset] ?? rail.presets.full ?? []).map((k) => ({
+    ? stepsForStages(rail, run.stages ?? job?.stages, preset).map((k) => ({
         key: k,
         label: rail.steps.find((s) => s.key === k)?.label ?? k,
       }))
@@ -257,7 +259,7 @@ export function RunDetail() {
         <StatusDot status={run.status} />
         <h1 className="text-xl font-semibold">Run {run.id.slice(0, 8)}</h1>
         <span className="mono text-sm text-slate">
-          {job?.stage_preset} · {statusLabel(run.status)}
+          {runStagesLabel(run, job)} · {statusLabel(run.status)}
           {run.total_cost_usd != null ? ` · $${run.total_cost_usd.toFixed(2)}` : ""}
           {run.commit_sha ? ` · commit ${run.commit_sha.slice(0, 8)}` : ""}
         </span>

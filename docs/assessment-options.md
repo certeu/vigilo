@@ -133,13 +133,20 @@ Coverage separately records what was explored, tested, blocked and still unknown
 
 ## White-box configuration
 
-White-box always requires a repository. Choose:
+White-box always requires a repository. Survey, plan, investigate, prove, adversarial
+review and report always run. Three stages can be switched on per job, in any
+combination:
 
-| Preset | Stages |
+| Switch (`stages` in the API) | Adds |
 |---|---|
-| **Findings** (`vuln`) | Survey, plan, investigate, prove, adversarially review and report |
-| **Findings + patches** (`vuln_patch`) | Findings plus isolated fix branches and re-verification |
-| **Full** (`full`) | Adds supply-chain and repository-integrity analysis |
+| **Supply-chain analysis** (`run_sca`) | Dependencies and known vulnerable packages |
+| **Integrity analysis** (`run_integrity`) | Repository-integrity review: backdoors and suspicious code |
+| **Patches** (`run_remediation`) | Isolated fix branches and re-verification |
+
+The presets set them in one go: **Findings** (`vuln`, none), **Findings + patches**
+(`vuln_patch`, patches) and **Full** (`full`, all three). The API accepts a
+`stage_preset`, `stages` or both (the switches then adjust the preset), and reports the
+matching `stage_preset`, or `custom` (which it accepts back: it names no preset). Each run keeps the stages it was triggered with.
 
 Optional controls include a **live target URL**, an existing **cookie session** for
 logged-in proof, **email notification**, maximum parallel agents, leads per

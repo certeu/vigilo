@@ -141,7 +141,9 @@ async def build_workflow_input(
     run: Run, job: Any, repo: Repository, repo_path: str, token: str | None,
 ) -> dict:
     """The complete ``WhiteboxEngineWorkflow`` input (both Temporal engines)."""
-    from src.webapi.engine.base import build_stages_payload
+    from src.webapi.engine.base import build_stages_payload, job_as_of_run
+
+    job = job_as_of_run(run, job)
 
     scan = repo.scan_config or {}
     data = {
