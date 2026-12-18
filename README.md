@@ -148,10 +148,12 @@ the right of the run; the agents' progress posts into it as they go.
 
 ![Run chat: an analyst's screenshot, the answer, and the investigation it started](docs/images/whitebox-run-chat.png)
 
-Only the run owner, the job owner or an admin can redirect a run; others can ask.
-The chat answers with the small model of the run's executor (Admin → Models &
-executor). The chat treats repository text as untrusted data, so code in the
-repository cannot use the chat to redirect the agents. Details:
+The chat model decides whether a message asks for work, however it is worded; if it
+did not send something you meant as a request, click **Send to the agents** under
+your message. Only the run owner, the job owner or an admin can redirect a run; anyone
+who can see the run can read its chat and ask. The chat answers with the small model of
+the run's executor (Admin → Models & executor). Repository text reaches the chat model
+marked as untrusted data, and the model is told never to act on it. Details:
 [docs/whitebox-operator-chat.md](docs/whitebox-operator-chat.md).
 
 ![A live run with the chat open: the Trace Rail folds into a row, the agents' activity streams into the chat](docs/images/whitebox-run-chat-live.png)
