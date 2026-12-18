@@ -30,19 +30,38 @@ UI) with two modes:
 > [`SECURITY.md`](SECURITY.md) for the security model and its limits.
 
 <p align="center">
-  <img src="docs/images/dashboard.png" width="49%" alt="White-box: security overview across scanned repositories">
-  <img src="docs/images/greybox-finding.png" width="49%" alt="Grey-box: a verified finding with evidence, remediation and how to verify the fix">
+  <img src="docs/images/whitebox-run-chat.png" width="49%" alt="White-box: the analyst steers a running assessment from the chat; a screenshot becomes an investigation and a finding">
+  <img src="docs/images/greybox-graph.png" width="49%" alt="Grey-box: the investigation graph connects the agent's hypotheses, actions, evidence and findings">
 </p>
 
-*Left, **white-box**: findings across your repositories, proven and patched. Right,
-**grey-box**: a verified finding on a running application, with the request that
-proves it, why the severity was chosen, what to change and the retest that shows the
-fix works.*
+*Left, **white-box**: talk to an assessment while it runs. A question about a
+screenshot became an investigation, and the investigation a finding. Right,
+**grey-box**: the agent's investigation of a running application as a graph, from
+hypothesis to action, evidence and verified finding.*
+
+## What's new
+
+- **Steer a white-box run from the chat.** Ask a running assessment what it has found,
+  point it at something new ("you can pay attention to the chat sessions"), give it
+  standing guidance, or paste a screenshot. A separate chat agent answers in seconds;
+  requests become investigations at whatever stage the run is in, and their progress
+  and findings show up in the conversation.
+  [How it works](#steer-a-run-from-the-chat)
+- **Vigilo as a scan engine.** `python -m src.headless` runs the white-box pipeline with
+  no UI, API or database and writes a machine-readable `result.json`.
+  [Headless CLI](#headless-cli-white-box-without-the-ui)
+- **Reports to share.** A white-box report view and a single-file HTML report for the
+  code owners; invite links for new users.
+- **Calmer, faster UI.** A docked chat column, a collapsible navigation, a log stream
+  that reconnects by itself, and many grey-box clean-ups.
+
+All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## Contents
 
+- [What's new](#whats-new)
 - [What you get: the security report](#what-you-get-the-security-report)
 - [Two modes](#two-modes)
 - [White-box: review, prove, patch](#white-box-review-prove-patch)
@@ -114,6 +133,8 @@ HTML file to share with the code owners.
 
 ![White-box report: summary, severity and confidence, proposed fixes](docs/images/whitebox-report.png)
 
+![White-box: security overview across scanned repositories](docs/images/dashboard.png)
+
 Agents coordinate through an append-only **findings ledger**, not by talking to each
 other. Presets: `vuln` (findings), `vuln_patch` (+ patches), `full` (+ supply-chain and
 integrity). Fix branches can be pushed to GitLab as merge requests; the token never
@@ -181,6 +202,8 @@ scope, identities, safe state-changing proof-of-concept testing, selectable chec
 network controls, live guidance and white-box presets.
 
 ![The agent's reasoning, its plan and the run's live counters](docs/images/greybox-run.png)
+
+![Grey-box: a verified finding with evidence, remediation and how to verify the fix](docs/images/greybox-finding.png)
 
 **Capabilities the agent chooses from:**
 
