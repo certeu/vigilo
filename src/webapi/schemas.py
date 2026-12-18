@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi_users import schemas
-from pydantic import BaseModel, EmailStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from src.webapi.models import ROLE_USER
 from src.types.config import RETRY_PRESETS as _RETRY_PRESETS, PipelineConfig
@@ -352,6 +352,64 @@ class RunRead(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
+
+
+class RunMessageCreate(BaseModel):
+    """An analyst message in a white-box run's chat."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("text")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("the message is empty")
+        return v
+
+
+DirectionStateName = Literal[
+    "sent", "received", "investigating", "done", "failed", "rejected", "not_applied", "guidance",
+]
+
+
+class DirectionProgress(BaseModel):
+    """Where a direction is, derived from the run's ``operator.*`` events."""
+
+    state: DirectionStateName
+    lead_id: str | None = None
+    actor: str | None = None
+    outcome: str | None = None
+    finding_ids: list[str] = []
+    note: str | None = None
+
+
+class RunMessageRead(BaseModel):
+    id: uuid.UUID
+    run_id: uuid.UUID
+    text: str
+    created_by_name: str
+    created_at: datetime
+    status: str
+    reply: str | None = None
+    replied_at: datetime | None = None
+    reply_model: str | None = None
+    error: str | None = None
+    direction: dict | None = None
+    direction_state: str | None = None
+    direction_note: str | None = None
+    progress: DirectionProgress | None = None
+
+    @classmethod
+    def from_model(cls, m, progress: "DirectionProgress | None") -> "RunMessageRead":
+        return cls(
+            id=m.id, run_id=m.run_id, text=m.text, created_by_name=m.created_by_name or "",
+            created_at=m.created_at, status=m.status, reply=m.reply, replied_at=m.replied_at,
+            reply_model=m.reply_model, error=m.error, direction=m.direction,
+            direction_state=m.direction_state, direction_note=m.direction_note,
+            progress=progress,
+        )
 
 
 class ScheduleCreate(BaseModel):

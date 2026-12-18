@@ -21,6 +21,7 @@ from src.webapi.models import (
     Repository,
     RepositoryAccess,
     Run,
+    RunMessage,
     RunMetrics,
     RunSecret,
     Schedule,
@@ -60,6 +61,7 @@ async def delete_run(session: AsyncSession, engine: ExecutionEngine, run: Run) -
             logger.warning("cancel during delete failed for run %s: %s", run.id, exc)
     await session.execute(delete(RunMetrics).where(RunMetrics.run_id == run.id))
     await session.execute(delete(RunSecret).where(RunSecret.run_id == run.id))
+    await session.execute(delete(RunMessage).where(RunMessage.run_id == run.id))
     # A schedule may point at this run as its last_run_id — null it, don't orphan-block.
     await session.execute(
         update(Schedule).where(Schedule.last_run_id == run.id).values(last_run_id=None)
