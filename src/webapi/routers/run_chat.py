@@ -37,7 +37,7 @@ router = APIRouter(tags=["run-chat"])
 logger = logging.getLogger(__name__)
 
 MESSAGES_PER_MINUTE = 10  # per analyst per run
-HISTORY = 20
+HISTORY_WINDOW = 200
 NOT_PERMITTED = "only the run owner, job owner or an admin can redirect a run"
 RUN_FINISHED = "the run has finished; directions can only be applied to a running run"
 
@@ -200,8 +200,10 @@ async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
             if run is None:
                 return
             job = await session.get(Job, run.job_id)
+            # build_context picks the requester's own last messages and other
+            # analysts' messages (untrusted) from this window.
             history = [m for m in await _messages(session, run.id)
-                       if m.id != msg.id and m.created_at <= msg.created_at][-HISTORY:]
+                       if m.id != msg.id and m.created_at <= msg.created_at][-HISTORY_WINDOW:]
             context = await asyncio.to_thread(build_context, run, job, history, msg.created_by)
             try:
                 ans = await responder.answer(msg.text, context)
