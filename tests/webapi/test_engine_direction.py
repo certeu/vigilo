@@ -88,3 +88,13 @@ async def test_docker_engine_signals_workflow(tmp_path: Path, monkeypatch) -> No
     monkeypatch.setattr(dt, "_temporal_client", _connect)
     await dt.DockerTemporalEngine().send_direction(_run(tmp_path), DIRECTION)
     assert client.signals == [("operator_direction", DIRECTION)]
+
+
+async def test_fake_engine_logs_guidance_for_guide_directions(tmp_path: Path) -> None:
+    from src.webapi.engine.fake import FakeEngine
+
+    await FakeEngine().send_direction(_run(tmp_path), {**DIRECTION, "id": "OP-2", "kind": "guide"})
+    events = tmp_path / "repo" / ".vigilo" / "web-abc" / "events.jsonl"
+    last = json.loads(events.read_text().splitlines()[-1])
+    assert last["kind"] == "operator.guidance"
+    assert "lead_id" not in last["data"]

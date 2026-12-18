@@ -42,15 +42,17 @@ class FakeEngine:
     async def send_direction(self, run: Run, direction: dict) -> None:
         """Record the direction and log ``operator.received`` the way the real
         workflow would, so dev mode and the E2E suite show a direction's progress."""
-        from src.audit.events import OPERATOR_RECEIVED, EventLog
+        from src.audit.events import OPERATOR_GUIDANCE, OPERATOR_RECEIVED, EventLog
 
         self.directions.append((str(run.id), direction))
         workspace = os.path.join(run.data_dir, "repo", ".vigilo", run.session_id)
-        EventLog(workspace, run.session_id).operator(
-            OPERATOR_RECEIVED, str(direction.get("id") or ""),
-            f"received (fake engine): {direction.get('title') or direction.get('guidance') or ''}",
-            lead_id="L-900",
-        )
+        log = EventLog(workspace, run.session_id)
+        did = str(direction.get("id") or "")
+        text = direction.get("guidance") or direction.get("title") or ""
+        if direction.get("kind") == "guide":
+            log.operator(OPERATOR_GUIDANCE, did, f"guidance for every agent from now on: {text}")
+        else:
+            log.operator(OPERATOR_RECEIVED, did, f"received (fake engine): {text}", lead_id="L-900")
 
     async def refresh(self, run: Run) -> None:
         # No-op: fake runs stay in whatever state start()/cancel() left them.

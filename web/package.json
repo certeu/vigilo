@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:e2e": "playwright test",
+    "test:e2e:runchat": "playwright test -c playwright.runchat.config.ts",
     "test:e2e:greybox": "playwright test -c playwright.greybox.config.ts",
     "test": "vitest run src"
   },
