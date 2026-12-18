@@ -1507,7 +1507,7 @@ async def record_operator_lead(input: ActivityInput, direction: dict[str, Any]) 
 @activity.defn
 async def log_operator_event(
     input: ActivityInput, kind: str, direction_id: str, msg: str,
-    data: dict[str, Any] | None = None,
+    data: dict[str, Any] | None,
 ) -> None:
     """Write one ``operator.*`` event to the run's event log."""
     from src.audit.events import EventLog
