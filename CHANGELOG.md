@@ -16,12 +16,15 @@ All notable changes to Vigilo. The format follows
     investigator started at once ("please check the upload handler"), or guidance
     passed to every later agent ("ignore /debug, it is out of scope"); findings
     from late requests are proven and reviewed before the report;
+  - the chat model decides what is a request, however it is worded; the analyst can
+    send any of their own messages to the agents with one click;
   - each request's progress is shown in the chat (received, investigating, done,
     with its findings); agents' activity streams into the same column;
-  - analysts can paste, drop or attach screenshots (PNG, JPEG, WebP, GIF); the chat
-    model sees them;
-  - only the run owner, the job owner or an admin can redirect a run; repository
-    text is passed to the chat model as untrusted data.
+  - analysts can paste, drop or attach screenshots (PNG, JPEG, WebP, GIF, up to
+    3.75 MB); the chat model sees them, the agents get the analyst's text;
+  - only the run owner, the job owner or an admin can redirect a run; everyone who
+    can see the run can read its chat; repository text is passed to the chat model
+    as untrusted data.
 - Collapsible left navigation (icon rail, remembered per browser).
 - Run as a scan engine from the CLI: `python -m src.headless` runs the white-box
   pipeline without UI, API or database and writes `result.json` (#56).
