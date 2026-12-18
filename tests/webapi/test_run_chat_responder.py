@@ -188,7 +188,7 @@ async def test_cli_backend_error_is_unavailable(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setenv("VIGILO_CHAT_CLI", str(script))
     with pytest.raises(ChatUnavailable) as err:
         await responder.answer("what now?", "RUN\n", backend="cli")
-    assert "not logged in" in str(err.value)
+    assert "Claude CLI failed" in str(err.value) and "not logged in" not in str(err.value)
 
 
 async def test_auto_with_nothing_configured(tmp_path: Path, monkeypatch) -> None:
@@ -205,3 +205,12 @@ async def test_auto_with_nothing_configured(tmp_path: Path, monkeypatch) -> None
             await responder.answer("hi", "RUN\n", backend="auto")
     finally:
         get_settings.cache_clear()
+
+
+async def test_cli_failure_does_not_leak_stderr(tmp_path: Path, monkeypatch) -> None:
+    script = _fake_cli(tmp_path, "echo 'auth failed for key sk-ant-SECRET at /home/u/.claude' >&2\nexit 1\n")
+    monkeypatch.setenv("VIGILO_CHAT_CLI", str(script))
+    with pytest.raises(ChatUnavailable) as err:
+        await responder.answer("what now?", "RUN\n", backend="cli")
+    assert "sk-ant-SECRET" not in str(err.value) and "/home/u" not in str(err.value)
+    assert "exit 1" in str(err.value)

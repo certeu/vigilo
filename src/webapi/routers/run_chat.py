@@ -36,7 +36,7 @@ from src.webapi.schemas import RunMessageCreate, RunMessageRead
 router = APIRouter(tags=["run-chat"])
 logger = logging.getLogger(__name__)
 
-MESSAGES_PER_MINUTE = 10
+MESSAGES_PER_MINUTE = 10  # per analyst per run
 HISTORY = 20
 NOT_PERMITTED = "only the run owner, job owner or an admin can redirect a run"
 RUN_FINISHED = "the run has finished; directions can only be applied to a running run"
@@ -101,12 +101,13 @@ async def post_message(
     since = datetime.now(timezone.utc) - timedelta(minutes=1)
     recent = await session.scalar(
         select(func.count()).select_from(RunMessage)
-        .where(RunMessage.run_id == run_id, RunMessage.created_at >= since)
+        .where(RunMessage.run_id == run_id, RunMessage.created_by == user.id,
+               RunMessage.created_at >= since)
     )
     if (recent or 0) >= MESSAGES_PER_MINUTE:
         return JSONResponse(
             status_code=429, headers={"Retry-After": "60"},
-            content={"detail": f"At most {MESSAGES_PER_MINUTE} messages per minute per run"},
+            content={"detail": f"At most {MESSAGES_PER_MINUTE} messages per minute"},
         )
     may_control = await _may_control(run, user, session)
     msg = RunMessage(
@@ -178,10 +179,11 @@ async def _apply_direction(session: AsyncSession, engine: ExecutionEngine, run: 
         try:
             await send(run, payload)
         except DirectionUnsupported as exc:
-            note = f"the run cannot take directions: {exc}"
+            logger.info("direction %s for run %s unsupported: %s", payload["id"], run.id, exc)
+            note = "this run cannot take directions"
         except Exception as exc:  # the workflow may have just closed
             logger.warning("direction %s for run %s not delivered: %s", payload["id"], run.id, exc)
-            note = f"could not reach the run: {str(exc)[:200]}"
+            note = "could not reach the running workflow (see the API log)"
     msg.direction_state = "not_applied" if note else "sent"
     msg.direction_note = note[:300] if note else None
 
@@ -200,12 +202,12 @@ async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
             job = await session.get(Job, run.job_id)
             history = [m for m in await _messages(session, run.id)
                        if m.id != msg.id and m.created_at <= msg.created_at][-HISTORY:]
-            context = await asyncio.to_thread(build_context, run, job, history)
+            context = await asyncio.to_thread(build_context, run, job, history, msg.created_by)
             try:
                 ans = await responder.answer(msg.text, context)
             except responder.ChatUnavailable as exc:
                 msg.status = "failed"
-                msg.error = str(exc)[:500]
+                msg.error = redact(str(exc))[:500]
                 await session.commit()
                 return
             msg.reply = redact(ans.reply)

@@ -217,7 +217,8 @@ async def _answer_api(question: str, context: str) -> ChatAnswer:
         reply = await client.complete(SYSTEM_PROMPT, _user_prompt(question, context),
                                       max_output_tokens=2000, schema=ANSWER_SCHEMA)
     except Exception as exc:
-        raise ChatUnavailable(f"{backend} model call failed: {exc}") from exc
+        logger.warning("run chat: %s model call failed: %s", backend, exc)
+        raise ChatUnavailable(f"the {backend} model call failed (see the API log)") from exc
     finally:
         try:
             await client.aclose()
@@ -257,15 +258,18 @@ async def _answer_cli(question: str, context: str) -> ChatAnswer:
             await proc.wait()
             raise ChatUnavailable(f"Claude CLI did not answer within {int(TIMEOUT_S)}s") from exc
     if proc.returncode != 0:
-        detail = (err or out).decode(errors="replace").strip()[-300:]
-        raise ChatUnavailable(f"Claude CLI failed: {detail or f'exit {proc.returncode}'}")
+        # stderr may name local paths or credentials: log it, never show it.
+        logger.warning("run chat: Claude CLI exit %s: %s", proc.returncode,
+                       (err or out).decode(errors="replace").strip()[-500:])
+        raise ChatUnavailable(f"Claude CLI failed (exit {proc.returncode}; see the API log)")
     try:
         envelope = json.loads(out.decode(errors="replace"))
     except json.JSONDecodeError as exc:
         raise ChatUnavailable("Claude CLI returned unreadable output") from exc
     if not isinstance(envelope, dict) or envelope.get("is_error"):
         detail = envelope.get("result") if isinstance(envelope, dict) else ""
-        raise ChatUnavailable(f"Claude CLI error: {str(detail)[:300]}")
+        logger.warning("run chat: Claude CLI error: %s", str(detail)[:500])
+        raise ChatUnavailable("Claude CLI returned an error (see the API log)")
     used = next(iter(envelope.get("modelUsage") or {}), "") or model
     return parse_answer(str(envelope.get("result") or ""), question, model=f"cli:{used}")
 
