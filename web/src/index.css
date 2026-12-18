@@ -228,9 +228,23 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
-@container (min-width: 640px) {
+/* Narrow column: the Trace Rail is a compact row above the log. */
+.trace-rail {
+  display: flex;
+  flex-flow: row wrap;
+}
+.trace-rail-link {
+  display: none;
+}
+@container (min-width: 960px) {
   .run-layout {
     grid-template-columns: 220px minmax(0, 1fr);
     gap: 2rem;
+  }
+  .trace-rail {
+    flex-flow: column nowrap;
+  }
+  .trace-rail-link {
+    display: block;
   }
 }
