@@ -1,0 +1,19 @@
+apiVersion: v2
+name: vigilo
+description: AI-driven security assessment platform (white-box and grey-box) by CERT-EU
+type: application
+version: 0.1.0
+appVersion: "1.1.0"
+home: https://github.com/certeu/vigilo
+sources:
+  - https://github.com/certeu/vigilo
+keywords:
+  - security
+  - pentest
+  - appsec
+  - sast
+  - dast
+  - cert-eu
+maintainers:
+  - name: CERT-EU Vigilo Contributors
+    url: https://github.com/certeu/vigilo

@@ -1,0 +1,151 @@
+{{- if .Values.temporal.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "vigilo.temporal.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "temporal") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: grpc
+      port: {{ .Values.temporal.service.port }}
+      targetPort: grpc
+      protocol: TCP
+  selector:
+    {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "temporal") | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "vigilo.temporal.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "temporal") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  serviceName: {{ include "vigilo.temporal.fullname" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "temporal") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vigilo.componentLabels" (dict "context" . "component" "temporal") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "vigilo.serviceAccountName" . }}
+      {{- include "vigilo.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.temporal.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: temporal
+          image: "{{ .Values.temporal.image.repository }}:{{ .Values.temporal.image.tag }}"
+          imagePullPolicy: {{ .Values.temporal.image.pullPolicy }}
+          args:
+            - server
+            - start-dev
+            - --db-filename
+            - /home/temporal/temporal.db
+            - --ip
+            - 0.0.0.0
+          {{- with .Values.temporal.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: grpc
+              containerPort: 7233
+              protocol: TCP
+          env:
+            # Temporal's internal client dials itself; clear proxy variables so
+            # cluster-injected proxies do not break local gRPC health checks.
+            - name: HTTP_PROXY
+              value: ""
+            - name: HTTPS_PROXY
+              value: ""
+            - name: http_proxy
+              value: ""
+            - name: https_proxy
+              value: ""
+            - name: NO_PROXY
+              value: "*"
+            - name: no_proxy
+              value: "*"
+          livenessProbe:
+            exec:
+              command:
+                - temporal
+                - operator
+                - cluster
+                - health
+                - --address
+                - localhost:7233
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            exec:
+              command:
+                - temporal
+                - operator
+                - cluster
+                - health
+                - --address
+                - localhost:7233
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
+          volumeMounts:
+            - name: data
+              mountPath: /home/temporal
+          {{- with .Values.temporal.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.temporal.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.temporal.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.temporal.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if not .Values.temporal.persistence.enabled }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
+  {{- if .Values.temporal.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        {{- with .Values.temporal.persistence.annotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.temporal.persistence.accessModes | nindent 10 }}
+        {{- if .Values.temporal.persistence.storageClass }}
+        storageClassName: {{ .Values.temporal.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.temporal.persistence.size | quote }}
+  {{- end }}
+{{- end }}

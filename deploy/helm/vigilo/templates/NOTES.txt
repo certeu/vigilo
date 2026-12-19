@@ -1,0 +1,44 @@
+Vigilo has been deployed into namespace "{{ .Release.Namespace }}".
+
+1. Access the web UI:
+{{- if and .Values.ingress.enabled .Values.ui.enabled }}
+{{- $scheme := ternary "https" "http" (gt (len .Values.ingress.tls) 0) }}
+{{- range .Values.ingress.hosts }}
+   {{ $scheme }}://{{ .host }}
+{{- end }}
+{{- else if .Values.ui.enabled }}
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vigilo.ui.fullname" . }} 8080:{{ .Values.ui.service.port }}
+   Then open http://localhost:8080
+{{- else }}
+   UI is disabled. Port-forward the API directly:
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vigilo.api.fullname" . }} 8080:{{ .Values.api.service.port }}
+{{- end }}
+
+{{- if and (not .Values.secrets.existingSecret) (or (not .Values.secrets.jwtSecret) (not .Values.secrets.fernetKey)) }}
+
+NOTE: One or more platform secrets (JWT / Fernet / Postgres) were auto-generated
+for this release. For production and GitOps (Argo CD, Rancher Fleet, Flux),
+supply a pre-existing Secret via `secrets.existingSecret`.
+{{- end }}
+
+{{- if and (not .Values.model.existingSecret) (not .Values.model.secretEnv) }}
+
+WARNING: No LLM backend secret is configured yet (`model.existingSecret` and
+`model.secretEnv` are both empty). Scans will fail until model credentials
+(e.g. ANTHROPIC_API_KEY, CODEX_API_KEY, or LITELLM_API_KEY) are provided.
+{{- end }}
+
+{{- if and .Values.worker.enabled .Values.storage.jobs.enabled (has "ReadWriteMany" .Values.storage.jobs.accessModes) (not .Values.storage.jobs.storageClass) }}
+
+NOTE: The shared `/data/jobs` PVC requests `ReadWriteMany` using the cluster's
+default StorageClass. If your default StorageClass only supports ReadWriteOnce,
+set `storage.jobs.storageClass` to an RWX class (NFS/CephFS/Longhorn/EFS) or
+switch to ReadWriteOnce with pod affinity pinning `api` and `worker` to one node.
+{{- end }}
+
+{{- if and .Values.greybox.enabled (eq .Values.greybox.executor "worker") }}
+
+Grey-box mode is ENABLED with {{ .Values.greybox.worker.replicaCount }} worker replica(s).
+The greybox-worker Deployment requests `seccompProfile: Unconfined` and
+`SETUID`/`SETGID` so bubblewrap can isolate agent-written tools.
+{{- end }}

@@ -1,0 +1,527 @@
+# Default values for the Vigilo Kubernetes Helm chart.
+#
+# Quick start:
+#   1. Build and push vigilo-api, vigilo-worker and vigilo-ui to your container
+#      registry (see README.md in this directory) and set global.imageRegistry or
+#      per-component image.repository/tag below.
+#   2. Supply platform secrets via secrets.existingSecret (recommended for
+#      production / GitOps) and LLM credentials via model.existingSecret.
+#   3. Configure ingress.enabled=true and ingress.hosts for HTTPS access.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Extra labels/annotations applied to all chart resources.
+commonLabels: {}
+commonAnnotations: {}
+
+global:
+  # Optional registry prefix prepended to Vigilo images (e.g. "registry.example.org/vigilo").
+  # Does not prefix upstream third-party images (postgres, temporal, mailhog).
+  imageRegistry: ""
+  # Image pull secrets applied to all pods, e.g. [{ name: regcred }]
+  imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  # Pods do not need Kubernetes API access.
+  automount: false
+  annotations: {}
+  name: ""
+
+# ---------------------------------------------------------------------------
+# Platform secrets
+# ---------------------------------------------------------------------------
+secrets:
+  # Recommended for production / GitOps (Argo CD, Rancher Fleet, External Secrets):
+  # reference a pre-existing Secret in the same namespace containing:
+  #   - jwt-secret            (>= 32 chars)
+  #   - fernet-key            (32-byte urlsafe base64 Fernet key)
+  #   - database-url          (postgresql+asyncpg://user:pass@host:5432/db)
+  #   - postgres-password     (only needed when postgresql.enabled=true)
+  #   - first-admin-email     (optional)
+  #   - first-admin-password  (optional)
+  #   - smtp-user             (optional)
+  #   - smtp-password         (optional)
+  existingSecret: ""
+  # Optional granular overrides when you prefer separate Secrets per trust zone:
+  existingVaultSecret: ""
+  existingDatabaseSecret: ""
+
+  # Secret key names (override if your existingSecret uses different keys).
+  keys:
+    jwtSecret: jwt-secret
+    fernetKey: fernet-key
+    databaseUrl: database-url
+    postgresPassword: postgres-password
+    firstAdminEmail: first-admin-email
+    firstAdminPassword: first-admin-password
+    smtpUser: smtp-user
+    smtpPassword: smtp-password
+
+  # Inline values used only when existingSecret is empty.
+  # When left blank on install, cryptographically random values are generated
+  # and preserved across upgrades via Helm lookup (not suitable for stateless
+  # GitOps rendering — use existingSecret for GitOps).
+  jwtSecret: ""
+  fernetKey: ""
+  firstAdminEmail: ""
+  firstAdminPassword: ""
+
+# ---------------------------------------------------------------------------
+# LLM model backend configuration
+# ---------------------------------------------------------------------------
+# Shared across api (model resolution/config), worker (white-box), and
+# greybox-worker (when enabled). See env.sample and deploy/config-reference.md.
+model:
+  # Optional executor override: "claude" | "codex" | "opencode" (empty = auto-detect)
+  executor: ""
+  # Recommended: pre-existing Secret holding provider API keys, e.g.:
+  #   ANTHROPIC_API_KEY, CODEX_API_KEY, OPENAI_API_KEY, LITELLM_API_KEY,
+  #   ANTHROPIC_FOUNDRY_API_KEY, AWS_BEARER_TOKEN_BEDROCK, etc.
+  existingSecret: ""
+  # Inline secret environment variables (stored in a chart-managed Secret when
+  # model.existingSecret is empty). Avoid committing real keys to Git.
+  secretEnv: {}
+  # Non-secret model configuration env vars (stored in a ConfigMap), e.g.:
+  #   CODEX_BASE_URL: https://llm-gateway.example/v1
+  #   CODEX_WIRE_API: responses
+  #   CODEX_MEDIUM_MODEL: gpt-5-codex
+  #   ANTHROPIC_MEDIUM_MODEL: claude-sonnet-4-6
+  #   LITELLM_BASE_URL: http://litellm:4000
+  #   CODEX_TLS_BRIDGE: "false"
+  env: {}
+
+# ---------------------------------------------------------------------------
+# Corporate outbound proxy (optional)
+# ---------------------------------------------------------------------------
+# Applies to model API calls and white-box worker traffic. Grey-box target
+# traffic never reads HTTP(S)_PROXY (use Admin -> Egress proxies instead).
+# Internal Kubernetes service names and .svc/.cluster.local are added to
+# NO_PROXY automatically.
+proxy:
+  httpProxy: ""
+  httpsProxy: ""
+  extraNoProxy: ""
+
+# ---------------------------------------------------------------------------
+# Web UI (nginx serving React SPA and proxying /api -> api:8080)
+# ---------------------------------------------------------------------------
+ui:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: vigilo-ui
+    # Defaults to Chart.appVersion when empty.
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  # Maximum upload size accepted by nginx (should stay >= api.config.maxUploadMb).
+  clientMaxBodySize: 2100m
+  # Mount a Kubernetes-aware nginx default.conf that targets the release's API
+  # Service directly instead of Docker's hardcoded 127.0.0.11 DNS resolver.
+  nginx:
+    useCustomConfig: true
+  realIp:
+    enabled: true
+    trustedCidrs:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+    header: X-Forwarded-For
+    recursive: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  podSecurityContext: {}
+  securityContext: {}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Ingress (exposes ONLY the UI; API, Postgres, Temporal remain cluster-internal)
+# ---------------------------------------------------------------------------
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # Example annotations for ingress-nginx (upload cap + SSE streaming):
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "2100m"
+  #   nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  #   cert-manager.io/cluster-issuer: "letsencrypt-prod"
+  hosts:
+    - host: vigilo.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: vigilo-tls
+  #    hosts:
+  #      - vigilo.example.com
+
+# ---------------------------------------------------------------------------
+# API (FastAPI — public :8080 behind UI nginx, internal :8081 for workers)
+# ---------------------------------------------------------------------------
+api:
+  replicaCount: 1
+  image:
+    repository: vigilo-api
+    # Defaults to Chart.appVersion when empty.
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+    internalPort: 8081
+    annotations: {}
+  config:
+    # Public base URL used in invitation and run-complete email links.
+    # Auto-derived from ingress.hosts[0] when ingress.enabled=true and left empty.
+    uiBaseUrl: ""
+    executionEngine: temporal
+    temporalTaskQueue: vigilo-pipeline
+    globalConcurrentRunCap: 2
+    maxUploadMb: 2048
+    runMigrationsOnStart: true
+    # CIDRs whose X-Forwarded-For the API trusts (UI nginx pods).
+    trustedProxies: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    devMode: false
+    # Leave empty to follow devMode, or set "true" / "false".
+    apiDocsEnabled: ""
+    hstsEnabled: false
+    loginMaxFailures: 10
+    loginFailureWindowS: 300
+    jwtLifetimeSeconds: 3600
+    secretMaxAgeHours: 168
+    redeemMaxPerMinute: 60
+    # Internal GitLab / repository access settings (see deploy/config-reference.md)
+    gitlabAllowedHosts: ""
+    repoAllowPrivateHosts: false
+    gitNoProxyHosts: ""
+    # Global pipeline defaults seeded on first boot
+    defaultExecutor: ""
+    defaultModelSmall: ""
+    defaultModelMedium: ""
+    defaultModelLarge: ""
+    defaultMaxConcurrentPipelines: 8
+  # Optional ConfigMap containing an extra PEM CA bundle trusted by git when
+  # cloning repositories from an internal GitLab (sets VIGILO_GIT_CA_BUNDLE).
+  extraCaBundle:
+    existingConfigMap: ""
+    key: ca.crt
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  livenessProbe:
+    initialDelaySeconds: 20
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 6
+  readinessProbe:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+  podSecurityContext: {}
+  securityContext: {}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# White-box pipeline worker (Temporal persistent worker)
+# ---------------------------------------------------------------------------
+worker:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: vigilo-worker
+    # Defaults to Chart.appVersion when empty.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # In-memory /dev/shm size for Chromium/Playwright (matches Compose shm_size: 2gb).
+  shmSizeLimit: 2Gi
+  # Fallback GitLab base URL when served from a sub-path (e.g. https://host/gitlab).
+  gitlabUrl: ""
+  gitPushUser: oauth2
+  # Optional ConfigMap with an internal CA certificate for Codex/Node TLS
+  # (sets CODEX_EXTRA_CA_CERT and NODE_EXTRA_CA_CERTS).
+  extraCaCert:
+    existingConfigMap: ""
+    key: ca.crt
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  # Note: the default worker image runs entrypoint.sh as root to install optional
+  # CA certs / render Codex config, then drops privileges to UID 1001 (scanner).
+  podSecurityContext: {}
+  securityContext: {}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Grey-box web platform (opt-in, off by default)
+# ---------------------------------------------------------------------------
+greybox:
+  enabled: false
+  # worker (recommended separate Deployment) | inprocess (dev only) | off
+  executor: worker
+  # KEEP false in production: true lets authenticated users scan RFC1918/loopback.
+  allowPrivateTargets: false
+  # Extra comma-separated hostnames always refused as targets (the chart's own
+  # Kubernetes Service names are appended automatically).
+  blockedHosts: ""
+  blockedEndpoints: ""
+  egressProxiesEnabled: false
+  maxActiveRunsPerUser: 2
+  workerMaxRuns: 2
+  leaseTtlS: 60
+  heartbeatS: 10
+  # auto | bwrap | unshare | process
+  # "auto" uses bubblewrap when it can create user namespaces, else falls back
+  # to unshare (network namespace only), else refuses agent-written tools.
+  # See deploy/config-reference.md.
+  sandboxIsolation: auto
+  skills: "on"
+  sessionMaxAgeS: 43200
+  # Leave empty to use the application defaults (300 / 6000000 / 300).
+  agentMaxCalls: ""
+  agentMaxTokens: ""
+  agentTimeoutS: ""
+
+  worker:
+    replicaCount: 1
+    # Defaults to api.image when repository/tag are left empty.
+    image:
+      repository: ""
+      tag: ""
+      pullPolicy: ""
+    extraEnv: []
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        cpu: "2"
+        memory: 4Gi
+    podSecurityContext: {}
+    # Mirrors deploy/docker-compose.full.yml: drops all Linux capabilities except
+    # SETUID/SETGID and sets seccomp/AppArmor to Unconfined so bubblewrap can
+    # create unprivileged user namespaces for isolated agent-written tools.
+    # Requires Kubernetes 1.30+ for securityContext.appArmorProfile; on older
+    # clusters remove appArmorProfile and set podAnnotations:
+    #   container.apparmor.security.beta.kubernetes.io/greybox-worker: unconfined
+    # On restricted PodSecurityStandards clusters that forbid Unconfined profiles,
+    # override this and review greybox.sandboxIsolation.
+    securityContext:
+      seccompProfile:
+        type: Unconfined
+      appArmorProfile:
+        type: Unconfined
+      capabilities:
+        drop:
+          - ALL
+        add:
+          - SETUID
+          - SETGID
+    podAnnotations: {}
+    podLabels: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
+# ---------------------------------------------------------------------------
+# Persistent storage
+# ---------------------------------------------------------------------------
+storage:
+  # Shared between api and white-box worker (/data/jobs).
+  # Multi-node clusters require a ReadWriteMany (RWX) StorageClass (e.g. NFS,
+  # CephFS, Longhorn RWX, EFS). On single-node clusters or when pinning api and
+  # worker to the same node via affinity, ReadWriteOnce may be used.
+  jobs:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteMany
+    size: 20Gi
+    annotations: {}
+  # Used only by api (/data/uploads).
+  uploads:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    annotations: {}
+
+# ---------------------------------------------------------------------------
+# PostgreSQL (bundled StatefulSet for quick start, or external for production)
+# ---------------------------------------------------------------------------
+postgresql:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "16"
+    pullPolicy: IfNotPresent
+  service:
+    port: 5432
+  auth:
+    username: vigilo
+    database: vigilo
+    # Used only when secrets.existingSecret and secrets.existingDatabaseSecret
+    # are empty. Auto-generated if left blank.
+    password: ""
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    annotations: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  podSecurityContext: {}
+  securityContext: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  # Used when postgresql.enabled=false (and no database-url in existingSecret).
+  external:
+    host: ""
+    port: 5432
+    username: vigilo
+    database: vigilo
+    password: ""
+    # Optional full SQLAlchemy async URL (overrides host/port/user/db/password):
+    # postgresql+asyncpg://user:pass@postgres.example.internal:5432/vigilo
+    url: ""
+
+# ---------------------------------------------------------------------------
+# Temporal orchestrator (bundled dev server or external Temporal cluster)
+# ---------------------------------------------------------------------------
+temporal:
+  enabled: true
+  image:
+    repository: temporalio/temporal
+    tag: 1.5.0
+    pullPolicy: IfNotPresent
+  service:
+    port: 7233
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+    annotations: {}
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  # temporalio/temporal runs as UID/GID 1000; fsGroup ensures block-storage
+  # CSI PVCs mounted at /home/temporal are writable by the temporal user.
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    runAsNonRoot: true
+  securityContext: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  # Used when temporal.enabled=false (e.g. "temporal-frontend.temporal.svc.cluster.local:7233").
+  external:
+    address: ""
+
+# ---------------------------------------------------------------------------
+# Email notifications (SMTP) & optional dev MailHog
+# ---------------------------------------------------------------------------
+smtp:
+  # Leave empty to disable email notifications (unless mailhog.enabled=true).
+  host: ""
+  port: 587
+  from: vigilo@example.com
+  starttls: false
+  # Used only when secrets.existingSecret is empty.
+  user: ""
+  password: ""
+
+mailhog:
+  # Dev mail catcher (disabled by default in Kubernetes; enable for dev/staging).
+  enabled: false
+  image:
+    repository: mailhog/mailhog
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    smtpPort: 1025
+    uiPort: 8025
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# NetworkPolicies (opt-in; requires a CNI that enforces Kubernetes NetworkPolicy)
+# ---------------------------------------------------------------------------
+networkPolicy:
+  enabled: false
+  # Selectors for the Ingress controller pods allowed to reach ui:80.
+  # Empty maps allow ingress from any namespace/pod to ui:80.
+  ingressNamespaceSelector: {}
+  ingressPodSelector: {}
+  # CIDRs blocked for greybox-worker egress when greybox.allowPrivateTargets=false.
+  # Cluster DNS and the bundled PostgreSQL pod are still allowed by explicit rules.
+  greyboxEgressBlockedCidrs:
+    - 169.254.0.0/16
+    - 100.64.0.0/10
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+  # Additional raw Kubernetes NetworkPolicyEgressRule entries for greybox-worker
+  # (e.g. to reach an internal LLM gateway, corporate egress proxy, or external DB).
+  greyboxExtraEgress: []

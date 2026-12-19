@@ -1,0 +1,364 @@
+{{- $smtpHost := include "vigilo.smtpHost" . -}}
+{{- $smtpPort := include "vigilo.smtpPort" . -}}
+{{- $uiBaseUrl := include "vigilo.uiBaseUrl" . -}}
+{{- $noProxy := include "vigilo.noProxy" . -}}
+{{- $modelSecretName := include "vigilo.modelSecretName" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "vigilo.api.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "api") | nindent 4 }}
+  {{- if or .Values.commonAnnotations .Values.api.service.annotations }}
+  annotations:
+    {{- with .Values.commonAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.api.service.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  type: {{ .Values.api.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "api") | nindent 4 }}
+---
+# Dedicated cluster-internal Service for per-run secret redemption (workers -> API).
+# Never exposed via Ingress and never proxied by the UI's nginx.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "vigilo.api.internalFullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "api-internal") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: internal
+      port: {{ .Values.api.service.internalPort }}
+      targetPort: internal
+      protocol: TCP
+  selector:
+    {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "api") | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vigilo.api.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "api") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  {{- if and .Values.storage.uploads.enabled (has "ReadWriteOnce" .Values.storage.uploads.accessModes) (eq (int .Values.api.replicaCount) 1) }}
+  # Avoid Multi-Attach deadlocks when upgrading a single-replica Deployment with an RWO PVC.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vigilo.componentLabels" (dict "context" . "component" "api") | nindent 8 }}
+        {{- with .Values.api.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.api.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "vigilo.serviceAccountName" . }}
+      {{- include "vigilo.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.api.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ include "vigilo.image" (dict "image" .Values.api.image "global" .Values.global "appVersion" .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          {{- with .Values.api.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.service.port }}
+              protocol: TCP
+            - name: internal
+              containerPort: {{ .Values.api.service.internalPort }}
+              protocol: TCP
+          {{- if or .Values.model.executor .Values.model.env $modelSecretName }}
+          envFrom:
+            {{- if or .Values.model.executor .Values.model.env }}
+            - configMapRef:
+                name: {{ include "vigilo.modelConfigMapName" . }}
+            {{- end }}
+            {{- if $modelSecretName }}
+            - secretRef:
+                name: {{ $modelSecretName }}
+            {{- end }}
+          {{- end }}
+          env:
+            - name: VIGILO_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.databaseSecretName" . }}
+                  key: {{ .Values.secrets.keys.databaseUrl }}
+            - name: VIGILO_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.platformSecretName" . }}
+                  key: {{ .Values.secrets.keys.jwtSecret }}
+            - name: VIGILO_FERNET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.vaultSecretName" . }}
+                  key: {{ .Values.secrets.keys.fernetKey }}
+            - name: VIGILO_FIRST_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.platformSecretName" . }}
+                  key: {{ .Values.secrets.keys.firstAdminEmail }}
+                  optional: true
+            - name: VIGILO_FIRST_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.platformSecretName" . }}
+                  key: {{ .Values.secrets.keys.firstAdminPassword }}
+                  optional: true
+            - name: VIGILO_SMTP_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.platformSecretName" . }}
+                  key: {{ .Values.secrets.keys.smtpUser }}
+                  optional: true
+            - name: VIGILO_SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.platformSecretName" . }}
+                  key: {{ .Values.secrets.keys.smtpPassword }}
+                  optional: true
+            {{- if $uiBaseUrl }}
+            - name: VIGILO_UI_BASE_URL
+              value: {{ $uiBaseUrl | quote }}
+            {{- end }}
+            - name: VIGILO_EXECUTION_ENGINE
+              value: {{ .Values.api.config.executionEngine | quote }}
+            - name: VIGILO_TEMPORAL_ADDRESS
+              value: {{ include "vigilo.temporalAddress" . | quote }}
+            - name: VIGILO_TEMPORAL_TASK_QUEUE
+              value: {{ .Values.api.config.temporalTaskQueue | quote }}
+            - name: VIGILO_JOBS_DATA_DIR
+              value: /data/jobs
+            - name: VIGILO_UPLOADS_DIR
+              value: /data/uploads
+            - name: VIGILO_MAX_UPLOAD_MB
+              value: {{ .Values.api.config.maxUploadMb | quote }}
+            - name: VIGILO_API_HOST
+              value: "0.0.0.0"
+            - name: VIGILO_API_PORT
+              value: {{ .Values.api.service.port | quote }}
+            - name: VIGILO_INTERNAL_HOST
+              value: "0.0.0.0"
+            - name: VIGILO_INTERNAL_PORT
+              value: {{ .Values.api.service.internalPort | quote }}
+            - name: VIGILO_INTERNAL_API_URL
+              value: {{ include "vigilo.internalApiUrl" . | quote }}
+            - name: VIGILO_SECRET_MAX_AGE_HOURS
+              value: {{ .Values.api.config.secretMaxAgeHours | quote }}
+            - name: VIGILO_REDEEM_MAX_PER_MINUTE
+              value: {{ .Values.api.config.redeemMaxPerMinute | quote }}
+            - name: VIGILO_RUN_MIGRATIONS_ON_START
+              value: {{ .Values.api.config.runMigrationsOnStart | quote }}
+            - name: VIGILO_TRUSTED_PROXIES
+              value: {{ .Values.api.config.trustedProxies | quote }}
+            - name: VIGILO_GLOBAL_CONCURRENT_RUN_CAP
+              value: {{ .Values.api.config.globalConcurrentRunCap | quote }}
+            - name: VIGILO_DEV_MODE
+              value: {{ .Values.api.config.devMode | quote }}
+            {{- if ne (toString .Values.api.config.apiDocsEnabled) "" }}
+            - name: VIGILO_API_DOCS_ENABLED
+              value: {{ .Values.api.config.apiDocsEnabled | quote }}
+            {{- end }}
+            - name: VIGILO_HSTS_ENABLED
+              value: {{ .Values.api.config.hstsEnabled | quote }}
+            - name: VIGILO_LOGIN_MAX_FAILURES
+              value: {{ .Values.api.config.loginMaxFailures | quote }}
+            - name: VIGILO_LOGIN_FAILURE_WINDOW_S
+              value: {{ .Values.api.config.loginFailureWindowS | quote }}
+            - name: VIGILO_JWT_LIFETIME_SECONDS
+              value: {{ .Values.api.config.jwtLifetimeSeconds | quote }}
+            {{- if .Values.api.config.gitlabAllowedHosts }}
+            - name: VIGILO_GITLAB_ALLOWED_HOSTS
+              value: {{ .Values.api.config.gitlabAllowedHosts | quote }}
+            {{- end }}
+            - name: VIGILO_REPO_ALLOW_PRIVATE_HOSTS
+              value: {{ .Values.api.config.repoAllowPrivateHosts | quote }}
+            {{- if .Values.api.config.gitNoProxyHosts }}
+            - name: VIGILO_GIT_NO_PROXY_HOSTS
+              value: {{ .Values.api.config.gitNoProxyHosts | quote }}
+            {{- end }}
+            {{- if .Values.api.extraCaBundle.existingConfigMap }}
+            - name: VIGILO_GIT_CA_BUNDLE
+              value: /etc/vigilo/certs/{{ .Values.api.extraCaBundle.key }}
+            {{- end }}
+            {{- if .Values.api.config.defaultExecutor }}
+            - name: VIGILO_DEFAULT_EXECUTOR
+              value: {{ .Values.api.config.defaultExecutor | quote }}
+            {{- end }}
+            {{- if .Values.api.config.defaultModelSmall }}
+            - name: VIGILO_DEFAULT_MODEL_SMALL
+              value: {{ .Values.api.config.defaultModelSmall | quote }}
+            {{- end }}
+            {{- if .Values.api.config.defaultModelMedium }}
+            - name: VIGILO_DEFAULT_MODEL_MEDIUM
+              value: {{ .Values.api.config.defaultModelMedium | quote }}
+            {{- end }}
+            {{- if .Values.api.config.defaultModelLarge }}
+            - name: VIGILO_DEFAULT_MODEL_LARGE
+              value: {{ .Values.api.config.defaultModelLarge | quote }}
+            {{- end }}
+            - name: VIGILO_DEFAULT_MAX_CONCURRENT_PIPELINES
+              value: {{ .Values.api.config.defaultMaxConcurrentPipelines | quote }}
+            {{- if $smtpHost }}
+            - name: VIGILO_SMTP_HOST
+              value: {{ $smtpHost | quote }}
+            - name: VIGILO_SMTP_PORT
+              value: {{ $smtpPort | quote }}
+            - name: VIGILO_SMTP_FROM
+              value: {{ .Values.smtp.from | quote }}
+            - name: VIGILO_SMTP_STARTTLS
+              value: {{ .Values.smtp.starttls | quote }}
+            {{- end }}
+            # Grey-box web platform settings (kept identical to greybox-worker)
+            - name: VIGILO_GREYBOX_WEB_ENABLED
+              value: {{ .Values.greybox.enabled | quote }}
+            - name: VIGILO_GREYBOX_EXECUTOR
+              value: {{ .Values.greybox.executor | quote }}
+            - name: VIGILO_GREYBOX_ALLOW_PRIVATE_TARGETS
+              value: {{ .Values.greybox.allowPrivateTargets | quote }}
+            - name: VIGILO_GREYBOX_BLOCKED_HOSTS
+              value: {{ include "vigilo.greyboxBlockedHosts" . | quote }}
+            {{- if .Values.greybox.blockedEndpoints }}
+            - name: VIGILO_GREYBOX_BLOCKED_ENDPOINTS
+              value: {{ .Values.greybox.blockedEndpoints | quote }}
+            {{- end }}
+            - name: VIGILO_GREYBOX_EGRESS_PROXIES_ENABLED
+              value: {{ .Values.greybox.egressProxiesEnabled | quote }}
+            - name: VIGILO_GREYBOX_MAX_ACTIVE_RUNS_PER_USER
+              value: {{ .Values.greybox.maxActiveRunsPerUser | quote }}
+            - name: VIGILO_GREYBOX_WORKER_MAX_RUNS
+              value: {{ .Values.greybox.workerMaxRuns | quote }}
+            - name: VIGILO_GREYBOX_LEASE_TTL_S
+              value: {{ .Values.greybox.leaseTtlS | quote }}
+            - name: VIGILO_GREYBOX_HEARTBEAT_S
+              value: {{ .Values.greybox.heartbeatS | quote }}
+            {{- if ne (toString .Values.greybox.agentMaxCalls) "" }}
+            - name: VIGILO_GREYBOX_AGENT_MAX_CALLS
+              value: {{ .Values.greybox.agentMaxCalls | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.greybox.agentMaxTokens) "" }}
+            - name: VIGILO_GREYBOX_AGENT_MAX_TOKENS
+              value: {{ .Values.greybox.agentMaxTokens | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.greybox.agentTimeoutS) "" }}
+            - name: VIGILO_GREYBOX_AGENT_TIMEOUT_S
+              value: {{ .Values.greybox.agentTimeoutS | quote }}
+            {{- end }}
+            {{- if .Values.proxy.httpProxy }}
+            - name: HTTP_PROXY
+              value: {{ .Values.proxy.httpProxy | quote }}
+            - name: http_proxy
+              value: {{ .Values.proxy.httpProxy | quote }}
+            {{- end }}
+            {{- if .Values.proxy.httpsProxy }}
+            - name: HTTPS_PROXY
+              value: {{ .Values.proxy.httpsProxy | quote }}
+            - name: https_proxy
+              value: {{ .Values.proxy.httpsProxy | quote }}
+            {{- end }}
+            - name: NO_PROXY
+              value: {{ $noProxy | quote }}
+            - name: no_proxy
+              value: {{ $noProxy | quote }}
+            {{- with .Values.api.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: {{ .Values.api.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.api.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.api.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.api.livenessProbe.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: {{ .Values.api.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.api.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.api.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.api.readinessProbe.failureThreshold }}
+          volumeMounts:
+            - name: jobs
+              mountPath: /data/jobs
+            - name: uploads
+              mountPath: /data/uploads
+            {{- if .Values.api.extraCaBundle.existingConfigMap }}
+            - name: git-ca-bundle
+              mountPath: /etc/vigilo/certs
+              readOnly: true
+            {{- end }}
+          {{- with .Values.api.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: jobs
+          {{- if .Values.storage.jobs.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "vigilo.jobsClaimName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: uploads
+          {{- if .Values.storage.uploads.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "vigilo.uploadsClaimName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.api.extraCaBundle.existingConfigMap }}
+        - name: git-ca-bundle
+          configMap:
+            name: {{ .Values.api.extraCaBundle.existingConfigMap }}
+        {{- end }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

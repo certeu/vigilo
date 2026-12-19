@@ -1,0 +1,158 @@
+{{- if and .Values.greybox.enabled (eq .Values.greybox.executor "worker") }}
+{{- $noProxy := include "vigilo.noProxy" . -}}
+{{- $modelSecretName := include "vigilo.modelSecretName" . -}}
+{{- $pullPolicy := default .Values.api.image.pullPolicy .Values.greybox.worker.image.pullPolicy -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vigilo.greyboxWorker.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "greybox-worker") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.greybox.worker.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "greybox-worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vigilo.componentLabels" (dict "context" . "component" "greybox-worker") | nindent 8 }}
+        {{- with .Values.greybox.worker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.greybox.worker.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "vigilo.serviceAccountName" . }}
+      {{- include "vigilo.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.greybox.worker.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: greybox-worker
+          image: {{ include "vigilo.greyboxWorker.image" . | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
+          command:
+            - python
+            - -m
+            - src.greybox_web.worker
+          {{- with .Values.greybox.worker.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or .Values.model.executor .Values.model.env $modelSecretName }}
+          envFrom:
+            {{- if or .Values.model.executor .Values.model.env }}
+            - configMapRef:
+                name: {{ include "vigilo.modelConfigMapName" . }}
+            {{- end }}
+            {{- if $modelSecretName }}
+            - secretRef:
+                name: {{ $modelSecretName }}
+            {{- end }}
+          {{- end }}
+          # Receives only the database URL, Fernet key (for target credentials),
+          # and model credentials — never JWT secret, admin bootstrap, or SMTP secrets.
+          env:
+            - name: VIGILO_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.databaseSecretName" . }}
+                  key: {{ .Values.secrets.keys.databaseUrl }}
+            - name: VIGILO_FERNET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigilo.vaultSecretName" . }}
+                  key: {{ .Values.secrets.keys.fernetKey }}
+            - name: VIGILO_RUN_MIGRATIONS_ON_START
+              value: "false"
+            - name: VIGILO_GREYBOX_WEB_ENABLED
+              value: "true"
+            - name: VIGILO_GREYBOX_EXECUTOR
+              value: "worker"
+            - name: VIGILO_GREYBOX_ALLOW_PRIVATE_TARGETS
+              value: {{ .Values.greybox.allowPrivateTargets | quote }}
+            - name: VIGILO_GREYBOX_BLOCKED_HOSTS
+              value: {{ include "vigilo.greyboxBlockedHosts" . | quote }}
+            {{- if .Values.greybox.blockedEndpoints }}
+            - name: VIGILO_GREYBOX_BLOCKED_ENDPOINTS
+              value: {{ .Values.greybox.blockedEndpoints | quote }}
+            {{- end }}
+            - name: VIGILO_GREYBOX_EGRESS_PROXIES_ENABLED
+              value: {{ .Values.greybox.egressProxiesEnabled | quote }}
+            - name: VIGILO_GREYBOX_WORKER_MAX_RUNS
+              value: {{ .Values.greybox.workerMaxRuns | quote }}
+            - name: VIGILO_GREYBOX_SANDBOX_ISOLATION
+              value: {{ .Values.greybox.sandboxIsolation | quote }}
+            - name: VIGILO_GREYBOX_SKILLS
+              value: {{ .Values.greybox.skills | quote }}
+            - name: VIGILO_GREYBOX_SESSION_MAX_AGE_S
+              value: {{ .Values.greybox.sessionMaxAgeS | quote }}
+            - name: VIGILO_GREYBOX_LEASE_TTL_S
+              value: {{ .Values.greybox.leaseTtlS | quote }}
+            - name: VIGILO_GREYBOX_HEARTBEAT_S
+              value: {{ .Values.greybox.heartbeatS | quote }}
+            {{- if ne (toString .Values.greybox.agentMaxCalls) "" }}
+            - name: VIGILO_GREYBOX_AGENT_MAX_CALLS
+              value: {{ .Values.greybox.agentMaxCalls | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.greybox.agentMaxTokens) "" }}
+            - name: VIGILO_GREYBOX_AGENT_MAX_TOKENS
+              value: {{ .Values.greybox.agentMaxTokens | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.greybox.agentTimeoutS) "" }}
+            - name: VIGILO_GREYBOX_AGENT_TIMEOUT_S
+              value: {{ .Values.greybox.agentTimeoutS | quote }}
+            {{- end }}
+            # Must match the API so the scope guard refuses platform endpoints as targets.
+            - name: VIGILO_API_HOST
+              value: "0.0.0.0"
+            - name: VIGILO_API_PORT
+              value: {{ .Values.api.service.port | quote }}
+            - name: VIGILO_INTERNAL_PORT
+              value: {{ .Values.api.service.internalPort | quote }}
+            - name: VIGILO_INTERNAL_API_URL
+              value: {{ include "vigilo.internalApiUrl" . | quote }}
+            {{- if .Values.proxy.httpProxy }}
+            - name: HTTP_PROXY
+              value: {{ .Values.proxy.httpProxy | quote }}
+            - name: http_proxy
+              value: {{ .Values.proxy.httpProxy | quote }}
+            {{- end }}
+            {{- if .Values.proxy.httpsProxy }}
+            - name: HTTPS_PROXY
+              value: {{ .Values.proxy.httpsProxy | quote }}
+            - name: https_proxy
+              value: {{ .Values.proxy.httpsProxy | quote }}
+            {{- end }}
+            - name: NO_PROXY
+              value: {{ $noProxy | quote }}
+            - name: no_proxy
+              value: {{ $noProxy | quote }}
+            {{- with .Values.greybox.worker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.greybox.worker.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.greybox.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.greybox.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.greybox.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

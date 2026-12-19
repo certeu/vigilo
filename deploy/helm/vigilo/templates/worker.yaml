@@ -1,0 +1,145 @@
+{{- if .Values.worker.enabled }}
+{{- $noProxy := include "vigilo.noProxy" . -}}
+{{- $modelSecretName := include "vigilo.modelSecretName" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vigilo.worker.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "worker") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vigilo.componentLabels" (dict "context" . "component" "worker") | nindent 8 }}
+        {{- with .Values.worker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.worker.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "vigilo.serviceAccountName" . }}
+      {{- include "vigilo.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.worker.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: {{ include "vigilo.image" (dict "image" .Values.worker.image "global" .Values.global "appVersion" .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          args:
+            - python3
+            - -m
+            - src.temporal.worker
+            - --serve
+            - --task-queue
+            - {{ .Values.api.config.temporalTaskQueue | quote }}
+          {{- with .Values.worker.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or .Values.model.executor .Values.model.env $modelSecretName }}
+          envFrom:
+            {{- if or .Values.model.executor .Values.model.env }}
+            - configMapRef:
+                name: {{ include "vigilo.modelConfigMapName" . }}
+            {{- end }}
+            {{- if $modelSecretName }}
+            - secretRef:
+                name: {{ $modelSecretName }}
+            {{- end }}
+          {{- end }}
+          # By design (SECURITY.md), the white-box worker never mounts platform,
+          # vault, database, or SMTP secrets. It redeems per-run secrets just in
+          # time over VIGILO_INTERNAL_API_URL.
+          env:
+            - name: TEMPORAL_ADDRESS
+              value: {{ include "vigilo.temporalAddress" . | quote }}
+            - name: VIGILO_INTERNAL_API_URL
+              value: {{ include "vigilo.internalApiUrl" . | quote }}
+            {{- if .Values.worker.gitlabUrl }}
+            - name: GITLAB_URL
+              value: {{ .Values.worker.gitlabUrl | quote }}
+            {{- end }}
+            - name: GIT_PUSH_USER
+              value: {{ .Values.worker.gitPushUser | quote }}
+            {{- if .Values.worker.extraCaCert.existingConfigMap }}
+            - name: CODEX_EXTRA_CA_CERT
+              value: /etc/vigilo/certs/{{ .Values.worker.extraCaCert.key }}
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/vigilo/certs/{{ .Values.worker.extraCaCert.key }}
+            {{- end }}
+            {{- if .Values.proxy.httpProxy }}
+            - name: HTTP_PROXY
+              value: {{ .Values.proxy.httpProxy | quote }}
+            - name: http_proxy
+              value: {{ .Values.proxy.httpProxy | quote }}
+            {{- end }}
+            {{- if .Values.proxy.httpsProxy }}
+            - name: HTTPS_PROXY
+              value: {{ .Values.proxy.httpsProxy | quote }}
+            - name: https_proxy
+              value: {{ .Values.proxy.httpsProxy | quote }}
+            {{- end }}
+            - name: NO_PROXY
+              value: {{ $noProxy | quote }}
+            - name: no_proxy
+              value: {{ $noProxy | quote }}
+            {{- with .Values.worker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: jobs
+              mountPath: /data/jobs
+            - name: dshm
+              mountPath: /dev/shm
+            {{- if .Values.worker.extraCaCert.existingConfigMap }}
+            - name: extra-ca-cert
+              mountPath: /etc/vigilo/certs
+              readOnly: true
+            {{- end }}
+          {{- with .Values.worker.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: jobs
+          {{- if .Values.storage.jobs.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "vigilo.jobsClaimName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.worker.shmSizeLimit | quote }}
+        {{- if .Values.worker.extraCaCert.existingConfigMap }}
+        - name: extra-ca-cert
+          configMap:
+            name: {{ .Values.worker.extraCaCert.existingConfigMap }}
+        {{- end }}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -7,6 +7,7 @@ documented in [`deploy/config-reference.md`](../deploy/config-reference.md).
 - [Architecture](#architecture)
 - [Deployment options](#deployment-options)
 - [Docker Compose files, explained](#docker-compose-files-explained)
+- [Kubernetes (Helm)](#kubernetes-helm)
 
 ---
 
@@ -185,3 +186,26 @@ The `plain` override file is never used alone — it is layered onto a base file
 > different Compose project name joins the *same* network. Service names like `api` and
 > `postgres` then resolve to either stack at random, which produces baffling intermittent
 > failures.
+
+---
+
+## Kubernetes (Helm)
+
+For organisations deploying on Kubernetes (e.g. Rancher, Argo CD, or Flux), a Helm chart lives in
+[`deploy/helm/vigilo/`](../deploy/helm/vigilo/README.md).
+
+It deploys the same internal topology as `deploy/docker-compose.full.yml` using Kubernetes
+primitives:
+
+- **UI** as the sole `Ingress` target, mounting a Kubernetes-aware nginx `ConfigMap` that proxies
+  `/api/` to the cluster-internal API Service (`:8080`) without Docker's `127.0.0.11` resolver.
+- **API** with a dedicated cluster-internal Service for per-run secret redemption (`:8081`), never
+  proxied or exposed via `Ingress`.
+- **White-box worker** sharing `/data/jobs` (`ReadWriteMany` PVC by default, configurable) with
+  an in-memory `2Gi` `/dev/shm`, and no access to platform, vault, database, or SMTP secrets.
+- **Optional `greybox-worker`** (disabled by default), toggleable bundled **PostgreSQL** and
+  **Temporal** (or external managed instances), `existingSecret` support, and opt-in
+  least-privilege `NetworkPolicy` manifests.
+
+See [`deploy/helm/vigilo/README.md`](../deploy/helm/vigilo/README.md) for image-build steps,
+values, and examples.
