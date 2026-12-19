@@ -12,8 +12,10 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
     LargeBinary,
     String,
+    Text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -228,6 +230,58 @@ class Run(Base):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class RunMessage(Base):
+    """One analyst message in a white-box run's chat, with the chat agent's reply
+    on the same row (migration 0026). ``direction`` is the work the message turned
+    into, if any; its live progress comes from the run's ``operator.*`` events, not
+    from here (see src/webapi/run_chat)."""
+
+    __tablename__ = "run_messages"
+    __table_args__ = (Index("ix_run_messages_run_created", "run_id", "created_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    # SET NULL: deleting an analyst keeps their messages (the name is copied below).
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by_name: Mapped[str] = mapped_column(String(320), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    # pending -> replied | failed
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    reply: Mapped[str | None] = mapped_column(Text, nullable=True)
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reply_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    direction: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # sent | not_applied (with direction_note saying why)
+    direction_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    direction_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class RunMessageAttachment(Base):
+    """An image an analyst attached to a run chat message (migration 0027). Uploaded
+    first (``message_id`` null), bound to its message in the same transaction as the
+    message insert. The bytes live at ``{uploads_dir}/run-chat/{run_id}/{id}`` — never
+    in the agent-writable run workspace. ``content_type`` is sniffed from the bytes;
+    ``filename`` is display-only."""
+
+    __tablename__ = "run_message_attachments"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"), nullable=False, index=True)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("run_messages.id"), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    filename: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    content_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )

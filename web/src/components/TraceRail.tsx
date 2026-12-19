@@ -1,4 +1,5 @@
-// The signature element. A vertical spine of pipeline phases:
+// The signature element. A vertical spine of pipeline phases (a compact row when
+// the run page column is narrow, e.g. with the run chat open — see .trace-rail):
 // completed nodes filled, the active node pulses in accent, pending nodes are
 // outlined, and a failed run marks the active node in the critical severity hue.
 //
@@ -30,7 +31,7 @@ export function TraceRail({
   const failed = status === "failed";
 
   return (
-    <ol className="relative flex flex-col gap-1 pl-1">
+    <ol className="trace-rail relative gap-1 pl-1">
       {steps.map((p, i) => {
         const done = i < activeIdx;
         const active = i === activeIdx && !terminalDone;
@@ -50,7 +51,7 @@ export function TraceRail({
               <span className="relative inline-flex h-4 w-4 items-center justify-center">
                 {i < steps.length - 1 && (
                   <span
-                    className={`absolute left-[7px] top-5 h-5 w-px ${done ? "bg-accent" : "bg-line"}`}
+                    className={`trace-rail-link absolute left-[7px] top-5 h-5 w-px ${done ? "bg-accent" : "bg-line"}`}
                   />
                 )}
                 {active && !failed && (

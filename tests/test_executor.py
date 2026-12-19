@@ -572,3 +572,37 @@ class TestCodexExecutor:
         )
         assert res.success is True
         assert called["agent_name"] == "a"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_path", [False, True])
+async def test_agent_tools_next_to_the_interpreter_reach_the_agent_path(
+        monkeypatch, tmp_path, on_path):
+    """A worker started as ``.venv/bin/python`` (no activated venv) still gives its
+    agents ``vigilo-record`` / ``save-deliverable``, as the Docker image does."""
+    import sys
+
+    bindir = tmp_path / "venv-bin"
+    bindir.mkdir()
+    for tool in ("vigilo-record", "save-deliverable"):
+        (bindir / tool).write_text("#!/bin/sh\n")
+        (bindir / tool).chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(bindir / "python"))
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin" if on_path else "/usr/bin")
+    monkeypatch.setenv("VIGILO_EXECUTOR", "codex")
+    called = {}
+
+    async def fake_execute(**kwargs):
+        called.update(kwargs)
+        from src.ai.executor import ExecutorResult
+        return ExecutorResult(success=True, duration_ms=1, cost_usd=0.0, num_turns=1,
+                              model="m", input_tokens=1, output_tokens=1, result_text="ok")
+
+    import src.ai.codex_executor as cx
+    monkeypatch.setattr(cx, "execute", fake_execute)
+    from src.ai.executor import execute
+    await execute(prompt="p", agent_name="a", model_tier="large", cwd=str(tmp_path))
+    if on_path:
+        assert "PATH" not in called["extra_env"]
+    else:
+        assert called["extra_env"]["PATH"] == f"{bindir}:/usr/bin"

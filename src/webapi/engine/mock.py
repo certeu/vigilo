@@ -105,6 +105,11 @@ class MockEngine:
         run.total_cost_usd = round(2 + scale * 6, 2)
         run.status = RUN_SUCCEEDED
 
+    async def send_direction(self, run: Run, direction: dict) -> None:
+        from src.webapi.engine.base import DirectionUnsupported
+
+        raise DirectionUnsupported("the mock engine finishes runs at once")
+
     async def cancel(self, run: Run) -> None:
         from src.webapi.models import RUN_CANCELLED, RUN_TERMINAL
         if run.status not in RUN_TERMINAL:

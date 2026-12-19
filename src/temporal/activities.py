@@ -1467,6 +1467,80 @@ async def log_phase_transition(
 
 
 # ---------------------------------------------------------------------------
+# Operator (analyst) directions — see src/temporal/operator_lane.py
+# ---------------------------------------------------------------------------
+
+@activity.defn
+async def record_operator_lead(input: ActivityInput, direction: dict[str, Any]) -> dict[str, Any]:
+    """Record an analyst's "investigate" direction as a priority-1 ledger lead.
+
+    The lead is marked ``source: "operator"`` so later stages and the report can
+    tell it apart. The analyst asked for this work explicitly, so the duplicate
+    guard (meant for parallel agents) must not swallow it: on a duplicate
+    rejection the lead is recorded again as distinct from every existing lead.
+    """
+    from src.pipeline.ledger import Ledger, LedgerError
+
+    ledger = Ledger.for_repo(input.repo_path)
+    guidance = str(direction.get("guidance") or "").strip()
+    rec: dict[str, Any] = {
+        "title": str(direction.get("title") or guidance or "Analyst request")[:200],
+        "hypothesis": str(direction.get("hypothesis") or guidance or "Requested by the analyst"),
+        "files": [str(x) for x in direction.get("files") or []],
+        "entry_points": [str(x) for x in direction.get("entry_points") or []],
+        "priority": 1,
+        "source": "operator",
+        "operator_direction": str(direction.get("id") or ""),
+    }
+    if guidance:
+        rec["analyst_request"] = guidance
+    try:
+        lead = await asyncio.to_thread(ledger.record, "lead", dict(rec), actor="operator")
+    except LedgerError:
+        existing = sorted(ledger.leads())
+        lead = await asyncio.to_thread(
+            ledger.record, "lead", {**rec, "distinct_from": existing}, actor="operator",
+        )
+    return {"lead_id": lead["id"]}
+
+
+@activity.defn
+async def log_operator_event(
+    input: ActivityInput, kind: str, direction_id: str, msg: str,
+    data: dict[str, Any] | None,
+) -> None:
+    """Write one ``operator.*`` event to the run's event log."""
+    from src.audit.events import EventLog
+    from src.audit.session import get_workspace_path
+
+    workspace = get_workspace_path(input.session_id, input.repo_path, input.output_path)
+    level = "error" if kind == "operator.failed" else (
+        "warn" if kind == "operator.rejected" else "info")
+    EventLog(workspace, input.session_id).operator(
+        kind, direction_id, msg, level=level, **(data or {}),
+    )
+
+
+@activity.defn
+async def read_operator_outcome(input: ActivityInput, lead_id: str) -> dict[str, Any]:
+    """How an operator lead ended: its ``lead-done`` outcome, the findings it
+    produced and which of those still have no verdict."""
+    from src.pipeline.ledger import Ledger
+
+    ledger = Ledger.for_repo(input.repo_path)
+    done = ledger.lead_status().get(lead_id)
+    if done is None:
+        return {"outcome": None, "finding_ids": [], "unproven": []}
+    finding_ids = [str(f) for f in done.get("finding_ids") or []]
+    verdicts = ledger.verdicts()
+    return {
+        "outcome": done.get("outcome"),
+        "finding_ids": finding_ids,
+        "unproven": [f for f in finding_ids if f not in verdicts],
+    }
+
+
+# ---------------------------------------------------------------------------
 # Workflow completion logging
 # ---------------------------------------------------------------------------
 

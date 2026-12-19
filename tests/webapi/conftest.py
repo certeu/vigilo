@@ -27,8 +27,13 @@ def _env(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-async def engine(_env):
-    eng = create_async_engine("sqlite+aiosqlite:///:memory:")
+async def engine(_env, tmp_path):
+    # File-backed, not ":memory:": an in-memory aiosqlite engine uses StaticPool,
+    # so every session shares ONE connection. Concurrent requests then interleave
+    # transactions on it — one session's close-time ROLLBACK can discard another
+    # session's flushed-but-uncommitted INSERT (flaky "Could not refresh instance").
+    # A file DB gives each session its own connection, as in production.
+    eng = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'webapi-test.db'}")
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield eng

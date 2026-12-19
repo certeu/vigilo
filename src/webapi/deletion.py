@@ -21,6 +21,8 @@ from src.webapi.models import (
     Repository,
     RepositoryAccess,
     Run,
+    RunMessage,
+    RunMessageAttachment,
     RunMetrics,
     RunSecret,
     Schedule,
@@ -52,7 +54,7 @@ def _rm_within(path: str | None, root: str) -> None:
 
 async def delete_run(session: AsyncSession, engine: ExecutionEngine, run: Run) -> None:
     """Cancel (if still active), then delete a run: metrics row, schedule back-refs,
-    the DB row, and its on-disk workspace."""
+    chat messages and their images, the DB row, and its on-disk workspace."""
     if run.status not in RUN_TERMINAL:
         try:
             await engine.cancel(run)
@@ -60,6 +62,9 @@ async def delete_run(session: AsyncSession, engine: ExecutionEngine, run: Run) -
             logger.warning("cancel during delete failed for run %s: %s", run.id, exc)
     await session.execute(delete(RunMetrics).where(RunMetrics.run_id == run.id))
     await session.execute(delete(RunSecret).where(RunSecret.run_id == run.id))
+    await session.execute(
+        delete(RunMessageAttachment).where(RunMessageAttachment.run_id == run.id))
+    await session.execute(delete(RunMessage).where(RunMessage.run_id == run.id))
     # A schedule may point at this run as its last_run_id — null it, don't orphan-block.
     await session.execute(
         update(Schedule).where(Schedule.last_run_id == run.id).values(last_run_id=None)
@@ -68,6 +73,9 @@ async def delete_run(session: AsyncSession, engine: ExecutionEngine, run: Run) -
     await session.delete(run)
     await session.flush()
     _rm_within(data_dir, get_settings().jobs_data_dir)
+    # Run chat images (bounded to uploads_dir).
+    uploads = get_settings().uploads_dir
+    _rm_within(os.path.join(uploads, "run-chat", str(run.id)), uploads)
 
 
 async def delete_job(session: AsyncSession, engine: ExecutionEngine, job: Job) -> None:

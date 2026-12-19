@@ -73,6 +73,11 @@ class Settings(BaseSettings):
     # Send Strict-Transport-Security (only set when the API is served over https).
     hsts_enabled: bool = False
 
+    # White-box run chat model (src/webapi/run_chat/responder.py): auto | api | cli | fake.
+    # auto = direct model API if configured, else the logged-in `claude` CLI, else (dev
+    # mode only) the fake model. fake is refused outside dev mode.
+    chat_backend: str = "auto"
+
     # Repository (white-box) SSRF guard: hosts a repository URL may use even though they
     # resolve to private addresses (your GitLab), comma-separated. The host of the
     # worker's GITLAB_URL is allowed too. Dev/test: repo_allow_private_hosts lifts the

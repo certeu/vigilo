@@ -25,11 +25,11 @@ from src.greybox_web.tools import (
 )
 from src.greybox_web.tools.discovery import ERROR_SIGNATURES
 
-WSTG_XSS = "https://wstg.owasp.org/latest/11-Injection/01-Reflected_Cross_Site_Scripting"
-WSTG_SQL = "https://wstg.owasp.org/latest/11-Injection/04-SQL_Injection"
+WSTG_XSS = "https://wstg.owasp.org/latest/15-Client-side/01.1-Reflected_Cross_Site_Scripting"
+WSTG_SQL = "https://wstg.owasp.org/latest/11-Injection/01-SQL_Injection"
 WSTG_ERRORS = ("https://wstg.owasp.org/latest/12-Error_Handling/"
                "01-Improper_Error_Handling")
-WSTG_REDIRECT = "https://wstg.owasp.org/latest/11-Injection/23-Server-side_URL_Redirect"
+WSTG_REDIRECT = "https://wstg.owasp.org/latest/11-Injection/24-Server-side_URL_Redirect"
 
 
 # ------------------------------------------------------------- inert payloads

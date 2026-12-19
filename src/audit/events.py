@@ -41,6 +41,18 @@ AGENT_TURN = "agent.turn"
 AGENT_FINISHED = "agent.finished"
 AGENT_FAILED = "agent.failed"
 AGENT_RETRYING = "agent.retrying"
+# Analyst ("operator") directions sent through the run chat. Every one carries
+# ``data.direction_id``; the run chat derives a direction's progress from them.
+OPERATOR_RECEIVED = "operator.received"
+OPERATOR_GUIDANCE = "operator.guidance"
+OPERATOR_STARTED = "operator.started"
+OPERATOR_FINISHED = "operator.finished"
+OPERATOR_FAILED = "operator.failed"
+OPERATOR_REJECTED = "operator.rejected"
+OPERATOR_KINDS = frozenset({
+    OPERATOR_RECEIVED, OPERATOR_GUIDANCE, OPERATOR_STARTED,
+    OPERATOR_FINISHED, OPERATOR_FAILED, OPERATOR_REJECTED,
+})
 
 LEVELS = ("debug", "info", "warn", "error")
 
@@ -259,6 +271,18 @@ class EventLog:
             next_attempt_at=next_attempt_at, retry_in_s=retry_in_s,
             max_attempts=max_attempts,
         )
+
+    def operator(self, kind: str, direction_id: str, msg: str, *,
+                 level: str = "info", **data: Any) -> RunEvent:
+        """An ``operator.*`` event about one analyst direction."""
+        if kind not in OPERATOR_KINDS:
+            raise ValueError(f"unknown operator event kind {kind!r}")
+        # Built directly (not via emit): ``data`` may carry its own ``actor`` (the
+        # investigator working the direction) next to the event's actor "operator".
+        event = RunEvent(kind=kind, msg=msg, run=self.run_id, actor="operator", level=level,
+                         data={"direction_id": direction_id, **data})
+        self.write(event)
+        return event
 
     def run_finished(self, summary: dict[str, Any]) -> RunEvent:
         status = summary.get("status", "unknown")

@@ -40,6 +40,21 @@ Optional stages and non-fatal utilities use ``ec.OPTIONAL_RETRY`` (3 quick
 attempts); agents on the critical path keep the production/subscription policy.
 
 The ``get_progress`` query returns the PipelineState the web API polls.
+
+Operator lane
+-------------
+Analyst directions from the run chat arrive as the ``operator_direction``
+signal (see src/temporal/operator_lane.py). A background lane, started after
+preflight, applies them once the survey exists: ``guide`` notes are appended to
+the ``extra_context`` of every agent started afterwards; ``investigate``
+directions become a priority-1 ledger lead worked at once by a dedicated
+investigator (at most ``OPERATOR_CONCURRENCY`` at a time; their leads are kept
+out of the normal rounds). Barriers fold late work in: before review (catch-up
+prove), before the report (prove + review again) and after the report (review +
+report again, at most ``OPERATOR_EXTRA_PASSES`` times) — but only when operator
+work produced new findings. A run that receives no direction runs exactly as
+before. Guarded by ``workflow.patched(OPERATOR_PATCH)`` so runs started before
+the lane existed replay unchanged.
 """
 from __future__ import annotations
 
@@ -50,6 +65,7 @@ from temporalio import workflow
 from temporalio.exceptions import ApplicationError
 
 from src.temporal import engine_common as ec
+from src.temporal import operator_lane as ol
 from src.temporal.batching import (
     FINDINGS_PREFIX,
     LEADS_PREFIX,
@@ -75,20 +91,46 @@ REPORTER_CONTEXT = (
     "also under deliverables/evidence/."
 )
 
+OPERATOR_PATCH = "operator-lane-v1"
+OPERATOR_CONCURRENCY = 2
+OPERATOR_EXTRA_PASSES = 2
+OPERATOR_MAX_NOTES = 10
+
 
 @workflow.defn
 class WhiteboxEngineWorkflow:
     def __init__(self) -> None:
         self._st = ec.EngineState()
+        # Operator lane state (see the module docstring).
+        self._lane_on = False
+        self._ops: list[ol.Direction] = []
+        self._notes: list[str] = []
+        self._claimed: set[str] = set()
+        self._op_busy = 0
+        self._op_gen = 0            # bumped when operator work produced findings
+        self._survey_done = False
+        self._closing = False       # new directions are rejected
+        self._lane_exit = False     # the lane stops once its queue is empty
+        self._next_investigator = 1
+        self._next_prover = 1
 
     @workflow.query
     def get_progress(self) -> dict[str, Any]:
         return self._st.progress()
 
+    @workflow.signal(name=ol.SIGNAL_NAME)
+    def operator_direction(self, payload: Any) -> None:
+        d = ol.parse_direction(payload)
+        if d is None:
+            workflow.logger.warning("Ignoring an invalid operator direction")
+            return
+        self._ops.append(d)
+
     # -------------------------------------------------------------------
 
     @workflow.run
     async def run(self, input: dict[str, Any]) -> dict[str, Any]:
+        self._lane_on = workflow.patched(OPERATOR_PATCH)
         self._st.state.start_time = workflow.now().timestamp()
         cfg = ec.pipeline_config(input)  # validated and clamped; unknown keys ignored
         retry = ec.select_retry(cfg)
@@ -104,6 +146,7 @@ class WhiteboxEngineWorkflow:
         )
         ai = ec.build_activity_input(input)
         side_tasks: list[asyncio.Task[None]] = []
+        lane: list[asyncio.Task[None]] = []
 
         try:
             # ---- preflight --------------------------------------------------
@@ -116,9 +159,12 @@ class WhiteboxEngineWorkflow:
                 retry_policy=ec.PREFLIGHT_RETRY,
             )
             await ec.log_stage(ai, "preflight", "complete", retry)
+            if self._lane_on:
+                lane.append(asyncio.create_task(self._operator_lane(ai, retry)))
 
             # ---- survey (+ supply-chain / integrity in the background) -----
             await self._agent_stage("survey", "surveyor", ai, retry)
+            self._survey_done = True
 
             # Their start events are written here, before plan starts, so the
             # UI's current stage never jumps back from "plan" to "survey".
@@ -137,11 +183,21 @@ class WhiteboxEngineWorkflow:
             # ---- plan / investigate / prove ---------------------------------
             await self._agent_stage("plan", "planner", ai, retry)
             await self._investigate(ai, retry)
+            gen_prove = self._op_gen
             await self._prove(ai, retry)
 
             # supply-chain / integrity feed the findings index built in review.
             for task in side_tasks:
                 await task
+
+            # Operator work that is still running or produced findings no prover saw.
+            # Each barrier reads the counter *before* its catch-up: a finding recorded
+            # while the catch-up runs is then picked up by the next barrier.
+            gen_review = self._op_gen
+            if self._lane_on and await self._drain():
+                gen_review = self._op_gen
+                if gen_review > gen_prove:
+                    await self._catch_up_prove(ai, retry)
 
             # ---- review ------------------------------------------------------
             await self._review(ai, retry)
@@ -152,15 +208,51 @@ class WhiteboxEngineWorkflow:
             else:
                 await ec.log_stage(ai, "remediation", "skip", retry, reason="disabled")
 
+            # Operator findings that arrived after review started: prove and review them.
+            gen_report = self._op_gen
+            if self._lane_on and await self._drain():
+                gen_report = self._op_gen
+                if gen_report > gen_review:
+                    await self._catch_up_prove(ai, retry)
+                    await self._review(ai, retry)
+
             # ---- report ------------------------------------------------------
             await self._report(ai, retry)
+            passes = 0
+            while self._lane_on and passes < OPERATOR_EXTRA_PASSES:
+                await self._drain()
+                if self._op_gen == gen_report:
+                    break
+                passes += 1
+                gen_report = self._op_gen
+                if passes == OPERATOR_EXTRA_PASSES:
+                    # Last pass: later directions could not reach the report.
+                    self._closing = True
+                await self._catch_up_prove(ai, retry)
+                await self._review(ai, retry)
+                await self._report(ai, retry)
+            if lane:
+                self._closing = self._lane_exit = True
+                await lane[0]
 
             result = self._st.complete()
             await ec.log_run_complete(ai, self._st, "completed", retry)
             return result
 
+        except asyncio.CancelledError as e:
+            if not self._lane_on:
+                raise
+            # Cancelled while waiting on operator work (a drain, or the lane at the
+            # end): nothing else cancels the operator agents, so stop them here.
+            await self._stop_side_tasks(side_tasks + lane)
+            self._st.fail(e)
+            try:
+                await ec.log_run_complete(ai, self._st, "cancelled", retry)
+            except Exception:
+                workflow.logger.warning("Failed to log workflow completion on cancel")
+            raise
         except Exception as e:
-            await self._stop_side_tasks(side_tasks)
+            await self._stop_side_tasks(side_tasks + lane)
             self._st.fail(e)
             try:
                 await ec.log_run_complete(ai, self._st, "failed", retry)
@@ -178,7 +270,7 @@ class WhiteboxEngineWorkflow:
         """A stage that is one agent run, bracketed by stage events."""
         self._st.at(stage, actor)
         await ec.log_stage(ai, stage, "start", retry)
-        metrics = await ec.run_agent(ai, actor, retry)
+        metrics = await ec.run_agent(self._guided(ai), actor, retry)
         self._st.record(actor, metrics)
         await ec.log_stage(ai, stage, "complete", retry)
 
@@ -186,7 +278,7 @@ class WhiteboxEngineWorkflow:
         """A non-fatal background stage (supply-chain, integrity). Its start event
         was logged by the caller. Capped retries; a failure is recorded, not raised."""
         try:
-            metrics = await ec.run_agent(ai, actor, ec.OPTIONAL_RETRY)
+            metrics = await ec.run_agent(self._guided(ai), actor, ec.OPTIONAL_RETRY)
             self._st.record(actor, metrics)
             await ec.log_stage(ai, stage, "complete", ec.OPTIONAL_RETRY)
         except Exception as exc:
@@ -252,7 +344,7 @@ class WhiteboxEngineWorkflow:
             async with sem:
                 self._st.at(stage, batch.actor)
                 metrics = await ec.run_agent(
-                    dataclasses.replace(ai, extra_context=batch.extra_context),
+                    self._guided(ai, batch.extra_context),
                     batch.actor,
                     retry,
                 )
@@ -280,7 +372,7 @@ class WhiteboxEngineWorkflow:
     async def _investigate(self, ai: ec.ActivityInput, retry: Any) -> None:
         self._st.at("investigate", None)
         work = await self._read_work(ai, retry)
-        leads = order_leads(work["open_leads"])
+        leads = self._unclaimed(order_leads(work["open_leads"]))
         if not leads:
             # An empty ledger is a valid outcome: the planner found nothing to chase.
             reason = (
@@ -291,13 +383,13 @@ class WhiteboxEngineWorkflow:
             return
 
         await ec.log_stage(ai, "investigate", "start", retry)
-        next_instance = 1
         rounds = 0
         while True:
             batches = make_batches(
-                "investigator", LEADS_PREFIX, leads, self._leads_per, first_instance=next_instance,
+                "investigator", LEADS_PREFIX, leads, self._leads_per,
+                first_instance=self._next_investigator,
             )
-            next_instance += len(batches)
+            self._next_investigator += len(batches)
             workflow.logger.info(
                 "Investigation round %d: %d leads across %d investigators",
                 rounds + 1, len(leads), len(batches),
@@ -306,7 +398,7 @@ class WhiteboxEngineWorkflow:
 
             if rounds >= self._followups:
                 break
-            leads = order_leads((await self._read_work(ai, retry))["open_leads"])
+            leads = self._unclaimed(order_leads((await self._read_work(ai, retry))["open_leads"]))
             if not leads:
                 break
             rounds += 1
@@ -326,7 +418,11 @@ class WhiteboxEngineWorkflow:
             return
 
         await ec.log_stage(ai, "prove", "start", retry)
-        batches = make_batches("prover", FINDINGS_PREFIX, findings, self._findings_per)
+        batches = make_batches(
+            "prover", FINDINGS_PREFIX, findings, self._findings_per,
+            first_instance=self._next_prover,
+        )
+        self._next_prover += len(batches)
         workflow.logger.info(
             "Proving %d findings across %d provers", len(findings), len(batches),
         )
@@ -354,7 +450,7 @@ class WhiteboxEngineWorkflow:
             workflow.logger.warning("Ledger evidence rendering failed (non-fatal): %s", exc)
 
         self._st.at("review", "reviewer")
-        metrics = await ec.run_agent(ai, "reviewer", retry)
+        metrics = await ec.run_agent(self._guided(ai), "reviewer", retry)
         self._st.record("reviewer", metrics)
 
         try:
@@ -374,9 +470,7 @@ class WhiteboxEngineWorkflow:
         await ec.utility("assemble_report", ai, retry, timeout=ec.REPORT_START_TO_CLOSE)
 
         self._st.at("report", "reporter")
-        metrics = await ec.run_agent(
-            dataclasses.replace(ai, extra_context=REPORTER_CONTEXT), "reporter", retry,
-        )
+        metrics = await ec.run_agent(self._guided(ai, REPORTER_CONTEXT), "reporter", retry)
         self._st.record("reporter", metrics)
 
         await ec.utility("inject_report_metadata", ai, retry)
@@ -384,3 +478,122 @@ class WhiteboxEngineWorkflow:
         await ec.utility("redact_deliverables", ai, retry)
         self._st.at("report", None)
         await ec.log_stage(ai, "report", "complete", retry)
+
+    # -------------------------------------------------------------------
+    # Operator lane
+    # -------------------------------------------------------------------
+
+    def _guided(self, ai: ec.ActivityInput, extra: str | None = None) -> ec.ActivityInput:
+        """``ai`` with ``extra`` as its extra context plus the standing operator
+        guidance (identical to before when there is none)."""
+        ctx = ol.with_guidance(extra, self._notes) if self._lane_on else extra
+        if ctx == ai.extra_context:
+            return ai
+        return dataclasses.replace(ai, extra_context=ctx)
+
+    def _unclaimed(self, leads: list[str]) -> list[str]:
+        return [lead for lead in leads if lead not in self._claimed]
+
+    async def _drain(self) -> bool:
+        """Wait until no operator direction is queued or being worked. Returns True."""
+        await workflow.wait_condition(lambda: not self._ops and self._op_busy == 0)
+        return True
+
+    async def _catch_up_prove(self, ai: ec.ActivityInput, retry: Any) -> None:
+        """Prove findings no prover has seen yet (operator work); silent when none."""
+        work = await self._read_work(ai, retry)
+        findings = order_findings(work["unproven_findings"])
+        if findings:
+            await self._prove(ai, retry)
+
+    async def _op_event(self, ai: ec.ActivityInput, kind: str, d: ol.Direction, msg: str,
+                        **data: Any) -> None:
+        try:
+            await workflow.execute_activity(
+                "log_operator_event", args=[ai, kind, d.id, msg, data],
+                start_to_close_timeout=ec.UTILITY_START_TO_CLOSE, retry_policy=ec.OPTIONAL_RETRY,
+            )
+        except Exception as exc:
+            workflow.logger.warning("Operator event %s for %s not logged: %s", kind, d.id, exc)
+
+    async def _operator_lane(self, ai: ec.ActivityInput, retry: Any) -> None:
+        """Apply analyst directions as they arrive (see the module docstring)."""
+        sem = asyncio.Semaphore(OPERATOR_CONCURRENCY)
+        work: list[asyncio.Task[None]] = []
+        try:
+            while True:
+                await workflow.wait_condition(lambda: bool(self._ops) or self._lane_exit)
+                if not self._ops:
+                    break  # the run is done and nothing is left
+                if not self._survey_done and not self._closing:
+                    await workflow.wait_condition(lambda: self._survey_done or self._closing)
+                d = self._ops.pop(0)
+                self._op_busy += 1
+                if self._closing:
+                    await self._op_event(ai, "operator.rejected", d,
+                                         "not applied: the run is finishing")
+                    self._op_busy -= 1
+                elif d.kind == "guide":
+                    if len(self._notes) < OPERATOR_MAX_NOTES:
+                        self._notes.append(d.request)
+                        await self._op_event(ai, "operator.guidance", d,
+                                             f"guidance for every agent from now on: {d.request}")
+                    else:
+                        await self._op_event(ai, "operator.rejected", d,
+                                             f"not applied: at most {OPERATOR_MAX_NOTES} guidance notes")
+                    self._op_busy -= 1
+                else:
+                    work.append(asyncio.create_task(self._op_investigate(d, ai, retry, sem)))
+            await asyncio.gather(*work)
+        except asyncio.CancelledError:
+            for task in work:
+                task.cancel()
+            await asyncio.gather(*work, return_exceptions=True)
+            raise
+
+    async def _op_investigate(self, d: ol.Direction, ai: ec.ActivityInput, retry: Any,
+                              sem: asyncio.Semaphore) -> None:
+        lead: str | None = None
+        try:
+            rec = await workflow.execute_activity(
+                "record_operator_lead", args=[ai, d.payload()],
+                start_to_close_timeout=ec.UTILITY_START_TO_CLOSE, retry_policy=ec.OPTIONAL_RETRY,
+            )
+            lead = str(rec["lead_id"])
+            self._claimed.add(lead)
+            await self._op_event(ai, "operator.received", d,
+                                 f"recorded as lead {lead}: {d.title or d.request}", lead_id=lead)
+            async with sem:
+                actor = f"investigator-{self._next_investigator}"
+                self._next_investigator += 1
+                await self._op_event(ai, "operator.started", d, f"{actor} is investigating {lead}",
+                                     lead_id=lead, actor=actor)
+                metrics = await ec.run_agent(
+                    dataclasses.replace(ai, extra_context=ol.operator_context(lead, d, self._notes)),
+                    actor, retry,
+                )
+                self._st.record(actor, metrics)
+            out = await workflow.execute_activity(
+                "read_operator_outcome", args=[ai, lead],
+                start_to_close_timeout=ec.UTILITY_START_TO_CLOSE, retry_policy=ec.OPTIONAL_RETRY,
+            )
+            found = list(out.get("finding_ids") or [])
+            outcome = out.get("outcome") or "open"
+            if found:
+                self._op_gen += 1
+            await self._op_event(
+                ai, "operator.finished", d,
+                f"{lead} {outcome}" + (f": {', '.join(found)}" if found else ""),
+                lead_id=lead, actor=actor, outcome=outcome, finding_ids=found,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            reason = ec.unwrap_error(exc)
+            workflow.logger.warning("Operator direction %s failed: %s", d.id, reason)
+            await self._op_event(ai, "operator.failed", d, f"failed: {reason[:300]}",
+                                 lead_id=lead, reason=reason[:300])
+        finally:
+            if lead is not None:
+                self._claimed.discard(lead)
+            self._op_busy -= 1

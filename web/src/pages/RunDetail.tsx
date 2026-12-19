@@ -12,6 +12,7 @@ import { NO_IMAGES, ReportView } from "../features/report/ReportView";
 import { ReportDownload } from "../features/report/ReportDownload";
 import type { ReportViewData } from "../features/report/model";
 import { followLogStream, type LogStreamState } from "./runLogStream";
+import { RunChat } from "../features/runchat/RunChat";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 
@@ -32,7 +33,9 @@ interface LogEntry {
   level?: string;
   kind?: string;
   actor?: string | null;
-  // agent.retrying only
+  stage?: string | null;
+  ts?: string;
+  // agent.retrying (and operator.*, read by the run chat)
   data?: {
     attempt?: number;
     max_attempts?: number | null;
@@ -253,7 +256,7 @@ export function RunDetail() {
 
   return (
     <div>
-      <div className="mb-6 flex items-center gap-3">
+      <div className="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2">
         <StatusDot status={run.status} />
         <h1 className="text-xl font-semibold">Run {run.id.slice(0, 8)}</h1>
         <span className="mono text-sm text-slate">
@@ -261,11 +264,14 @@ export function RunDetail() {
           {run.total_cost_usd != null ? ` · $${run.total_cost_usd.toFixed(2)}` : ""}
           {run.commit_sha ? ` · commit ${run.commit_sha.slice(0, 8)}` : ""}
         </span>
-        {!TERMINAL.has(run.status) && (
-          <button className="btn-ghost ml-auto" onClick={() => setConfirmStop(true)}>
-            Cancel
-          </button>
-        )}
+        <div className="ml-auto flex items-center gap-2">
+          {id && <RunChat key={id} runId={id} terminal={TERMINAL.has(run.status)} activity={entries} />}
+          {!TERMINAL.has(run.status) && (
+            <button className="btn-ghost" onClick={() => setConfirmStop(true)}>
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
 
       {confirmStop && (
@@ -379,7 +385,11 @@ export function RunDetail() {
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-8">
+      {/* Rail beside the log only when this column (not the viewport) is wide enough: the
+          run chat column can narrow the page. Query container on a wrapper with no fixed
+          descendants. */}
+      <div className="[container-type:inline-size]">
+      <div className="run-layout">
         <aside className="card min-w-0 self-start p-4">
           <h2 className="mb-3 px-2 text-xs font-semibold uppercase tracking-wide text-slate">
             Trace Rail
@@ -439,6 +449,7 @@ export function RunDetail() {
             </pre>
           </div>
         </section>
+      </div>
       </div>
 
     </div>

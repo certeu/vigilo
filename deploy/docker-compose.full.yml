@@ -222,8 +222,12 @@ services:
       VIGILO_GREYBOX_HEARTBEAT_S: ${VIGILO_GREYBOX_HEARTBEAT_S:-10}
       VIGILO_API_HOST: ${VIGILO_API_HOST:-0.0.0.0}
       VIGILO_API_PORT: ${VIGILO_API_PORT:-8080}
-      # temporal engine reaches Temporal by service name; keep it off the proxy
-      NO_PROXY: temporal,localhost,127.0.0.1,postgres,mailhog,api
+      # temporal engine reaches Temporal by service name; keep it off the proxy. The
+      # .env NO_PROXY is appended so the run chat reaches an internal model gateway
+      # directly, as the workers do. Lowercase too: httpx reads either, and Docker
+      # otherwise injects the client's own no_proxy.
+      NO_PROXY: temporal,localhost,127.0.0.1,postgres,mailhog,api${NO_PROXY:+,${NO_PROXY}}
+      no_proxy: temporal,localhost,127.0.0.1,postgres,mailhog,api${NO_PROXY:+,${NO_PROXY}}
     volumes:
       - vigilo_jobs:/data/jobs
       - vigilo_uploads:/data/uploads

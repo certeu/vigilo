@@ -22,6 +22,7 @@ from src.audit.events import (
     AGENT_RETRYING,
     EVENTS_FILENAME,
     LOG_FILENAME,
+    OPERATOR_KINDS,
     STAGE_STARTED,
     RunEvent,
 )
@@ -135,9 +136,11 @@ def entry_for(event: RunEvent) -> dict:
         "actor": event.actor,
         "line": event.render(),
     }
-    if event.kind == AGENT_RETRYING:
-        # attempt, error_type, reason, next_attempt_at, retry_in_s, max_attempts:
-        # the run page shows a "retrying" banner from these.
+    if event.kind == AGENT_RETRYING or event.kind in OPERATOR_KINDS:
+        # agent.retrying: attempt, error_type, reason, next_attempt_at, retry_in_s,
+        # max_attempts — the run page shows a "retrying" banner from these.
+        # operator.*: direction_id, lead_id, actor, outcome, finding_ids — the run
+        # chat shows each direction's progress from these.
         entry["data"] = event.data
     return entry
 

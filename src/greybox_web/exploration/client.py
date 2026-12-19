@@ -15,16 +15,22 @@ speaks the protocol it is handed:
 The client is transport-injectable (``httpx.MockTransport`` in tests), enforces a
 per-call timeout, and reports usage so the caller can enforce the per-run budget.
 It never sees a shell, the filesystem, or the target: prompts in, text out.
+
+``complete`` optionally takes ``images`` (objects with ``content_type`` and
+``data``: the white-box run chat's analyst screenshots). Without images every
+request body is byte-identical to the text-only one, so grey-box callers see no
+change.
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import ssl
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Protocol, Sequence
 
 import httpx
 
@@ -207,6 +213,22 @@ def _openai_chat_url(base: str) -> str:
     return b + ("" if b.endswith("/v1") else "/v1") + "/chat/completions"
 
 
+class ImagePart(Protocol):
+    """An image sent with the user message (``content_type`` is a sniffed
+    ``image/png|jpeg|gif|webp``; the caller validates it)."""
+
+    content_type: str
+    data: bytes
+
+
+def _b64(img: ImagePart) -> str:
+    return base64.b64encode(img.data).decode("ascii")
+
+
+def _data_url(img: ImagePart) -> str:
+    return f"data:{img.content_type};base64,{_b64(img)}"
+
+
 class StructuredRejected(AgentError):
     """The provider refused the structured-output request (HTTP 400/422)."""
 
@@ -249,18 +271,21 @@ class ModelClient:
 
     async def complete(self, system: str, user: str, *,
                        max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
-                       schema: dict[str, Any] | None = None) -> ModelReply:
+                       schema: dict[str, Any] | None = None,
+                       images: Sequence[ImagePart] = ()) -> ModelReply:
+        images = tuple(images)
         if schema is not None and self.structured_ok:
             try:
-                return await self._call(system, user, max_output_tokens, schema)
+                return await self._call(system, user, max_output_tokens, schema, images)
             except StructuredRejected as exc:
                 self.structured_ok = False
                 log.info("%s rejected structured output (%s); falling back to text",
                          type(self).__name__, str(exc)[:160])
-        return await self._call(system, user, max_output_tokens, None)
+        return await self._call(system, user, max_output_tokens, None, images)
 
     async def _call(self, system: str, user: str, max_output_tokens: int,
-                    schema: dict[str, Any] | None) -> ModelReply:
+                    schema: dict[str, Any] | None,
+                    images: tuple[ImagePart, ...] = ()) -> ModelReply:
         raise NotImplementedError
 
     async def _post(self, url: str, headers: dict[str, str], body: dict[str, Any],
@@ -314,15 +339,22 @@ class AnthropicClient(ModelClient):
         self.version = version
 
     async def _call(self, system: str, user: str, max_output_tokens: int,
-                    schema: dict[str, Any] | None) -> ModelReply:
+                    schema: dict[str, Any] | None,
+                    images: tuple[ImagePart, ...] = ()) -> ModelReply:
         from src.greybox_web.exploration.schema import (
             PROPOSAL_TOOL_DESCRIPTION,
             PROPOSAL_TOOL_NAME,
         )
         start = time.monotonic()
+        content: Any = user
+        if images:
+            content = [{"type": "image", "source": {"type": "base64",
+                                                    "media_type": i.content_type,
+                                                    "data": _b64(i)}} for i in images]
+            content.append({"type": "text", "text": user})
         body: dict[str, Any] = {
             "model": self.model, "max_tokens": max_output_tokens, "system": system,
-            "messages": [{"role": "user", "content": user}]}
+            "messages": [{"role": "user", "content": content}]}
         if schema is not None:
             body["tools"] = [{"name": PROPOSAL_TOOL_NAME,
                               "description": PROPOSAL_TOOL_DESCRIPTION,
@@ -373,17 +405,22 @@ class OpenAICompatibleClient(ModelClient):
         self._token_param = "max_tokens"      # newer models want max_completion_tokens
 
     async def _call(self, system: str, user: str, max_output_tokens: int,
-                    schema: dict[str, Any] | None) -> ModelReply:
+                    schema: dict[str, Any] | None,
+                    images: tuple[ImagePart, ...] = ()) -> ModelReply:
         from src.greybox_web.exploration.schema import PROPOSAL_TOOL_NAME
         start = time.monotonic()
         headers = {"content-type": "application/json"}
         if self.api_key:
             headers["authorization"] = f"Bearer {self.api_key}"
+        content: Any = user
+        if images:
+            content = [{"type": "text", "text": user}] + [
+                {"type": "image_url", "image_url": {"url": _data_url(i)}} for i in images]
         for _ in range(2):
             body: dict[str, Any] = {
                 self._token_param: max_output_tokens, "model": self.model,
                 "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}]}
+                             {"role": "user", "content": content}]}
             if schema is not None:
                 body["response_format"] = {"type": "json_schema", "json_schema": {
                     "name": PROPOSAL_TOOL_NAME, "schema": schema, "strict": False}}
@@ -438,14 +475,19 @@ class OpenAIResponsesClient(ModelClient):
         self.api_key = api_key
 
     async def _call(self, system: str, user: str, max_output_tokens: int,
-                    schema: dict[str, Any] | None) -> ModelReply:
+                    schema: dict[str, Any] | None,
+                    images: tuple[ImagePart, ...] = ()) -> ModelReply:
         from src.greybox_web.exploration.schema import PROPOSAL_TOOL_NAME
         start = time.monotonic()
         headers = {"content-type": "application/json"}
         if self.api_key:
             headers["authorization"] = f"Bearer {self.api_key}"
+        inp: Any = user
+        if images:
+            inp = [{"role": "user", "content": [{"type": "input_text", "text": user}] + [
+                {"type": "input_image", "image_url": _data_url(i)} for i in images]}]
         body: dict[str, Any] = {"model": self.model, "instructions": system,
-                                "input": user, "max_output_tokens": max_output_tokens}
+                                "input": inp, "max_output_tokens": max_output_tokens}
         if schema is not None:
             body["text"] = {"format": {"type": "json_schema",
                                        "name": PROPOSAL_TOOL_NAME, "schema": schema,
@@ -504,7 +546,8 @@ class FakeClient(ModelClient):
 
     async def complete(self, system: str, user: str, *,
                        max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
-                       schema: dict[str, Any] | None = None) -> ModelReply:
+                       schema: dict[str, Any] | None = None,
+                       images: Sequence[ImagePart] = ()) -> ModelReply:
         self.calls.append((system, user))
         text = self.responder(system, user)
         if not isinstance(text, str):
