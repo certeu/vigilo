@@ -128,3 +128,68 @@ jobs:
             web/playwright-report/greybox
             web/test-results/greybox
           retention-days: 7
+
+  helm:
+    name: Helm chart lint and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check for Helm chart changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "helm=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE="$PR_BASE_SHA"
+          else
+            BASE="$PUSH_BEFORE_SHA"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "helm=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$(git diff --name-only "$BASE" HEAD -- deploy/helm/ tests/test_helm_chart.py)" ]; then
+            echo "helm=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "helm=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Helm
+        if: steps.changes.outputs.helm == 'true'
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Lint and template Helm chart
+        if: steps.changes.outputs.helm == 'true'
+        run: |
+          helm lint --strict deploy/helm/vigilo
+          helm template vigilo deploy/helm/vigilo >/dev/null
+          helm template vigilo deploy/helm/vigilo \
+            --set greybox.enabled=true \
+            --set ingress.enabled=true \
+            --set networkPolicy.enabled=true \
+            --set mailhog.enabled=true >/dev/null
+          helm template vigilo deploy/helm/vigilo \
+            --set postgresql.enabled=false \
+            --set temporal.enabled=false \
+            --set temporal.external.address=temporal.example:7233 \
+            --set secrets.existingSecret=vigilo-secrets >/dev/null
+      - uses: astral-sh/setup-uv@v5
+        if: steps.changes.outputs.helm == 'true'
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Run Helm chart tests
+        if: steps.changes.outputs.helm == 'true'
+        run: >-
+          uv run --frozen --all-extras --with pytest --with pytest-asyncio
+          pytest tests/test_helm_chart.py -v
