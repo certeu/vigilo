@@ -1,0 +1,75 @@
+{{- if .Values.mailhog.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "vigilo.mailhog.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "mailhog") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: smtp
+      port: {{ .Values.mailhog.service.smtpPort }}
+      targetPort: smtp
+      protocol: TCP
+    - name: http
+      port: {{ .Values.mailhog.service.uiPort }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "mailhog") | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vigilo.mailhog.fullname" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "mailhog") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "vigilo.componentSelectorLabels" (dict "context" . "component" "mailhog") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vigilo.componentLabels" (dict "context" . "component" "mailhog") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "vigilo.serviceAccountName" . }}
+      {{- include "vigilo.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: mailhog
+          image: "{{ .Values.mailhog.image.repository }}:{{ .Values.mailhog.image.tag }}"
+          imagePullPolicy: {{ .Values.mailhog.image.pullPolicy }}
+          ports:
+            - name: smtp
+              containerPort: 1025
+              protocol: TCP
+            - name: http
+              containerPort: 8025
+              protocol: TCP
+          {{- with .Values.mailhog.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.mailhog.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.mailhog.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.mailhog.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

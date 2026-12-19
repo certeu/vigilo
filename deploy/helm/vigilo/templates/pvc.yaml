@@ -1,0 +1,53 @@
+{{- if and .Values.storage.jobs.enabled (not .Values.storage.jobs.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "vigilo.jobsClaimName" . }}
+  labels:
+    {{- include "vigilo.labels" . | nindent 4 }}
+  {{- if or .Values.commonAnnotations .Values.storage.jobs.annotations }}
+  annotations:
+    {{- with .Values.commonAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.storage.jobs.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.storage.jobs.accessModes | nindent 4 }}
+  {{- if .Values.storage.jobs.storageClass }}
+  storageClassName: {{ .Values.storage.jobs.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.jobs.size | quote }}
+{{- end }}
+{{- if and .Values.storage.uploads.enabled (not .Values.storage.uploads.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "vigilo.uploadsClaimName" . }}
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "api") | nindent 4 }}
+  {{- if or .Values.commonAnnotations .Values.storage.uploads.annotations }}
+  annotations:
+    {{- with .Values.commonAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.storage.uploads.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.storage.uploads.accessModes | nindent 4 }}
+  {{- if .Values.storage.uploads.storageClass }}
+  storageClassName: {{ .Values.storage.uploads.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.uploads.size | quote }}
+{{- end }}

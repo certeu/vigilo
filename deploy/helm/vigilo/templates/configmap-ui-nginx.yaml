@@ -1,0 +1,66 @@
+{{- if and .Values.ui.enabled .Values.ui.nginx.useCustomConfig }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "vigilo.ui.fullname" . }}-nginx
+  labels:
+    {{- include "vigilo.componentLabels" (dict "context" . "component" "ui") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  default.conf: |
+    # Kubernetes nginx configuration for Vigilo UI.
+    # Serves the SPA and proxies /api/ to the cluster-internal API Service (:{{ .Values.api.service.port }}).
+    # The API's internal secret-redemption listener (:{{ .Values.api.service.internalPort }}) is never proxied.
+    server {
+        listen 80;
+        server_name _;
+        root /usr/share/nginx/html;
+        index index.html;
+        client_max_body_size {{ .Values.ui.clientMaxBodySize }};
+
+        include /etc/nginx/vigilo-realip.conf;
+
+        location /api/ {
+            proxy_pass http://{{ include "vigilo.api.fullname" . }}:{{ .Values.api.service.port }}/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            # Overwrite X-Forwarded-For so a client-sent header cannot spoof the login throttle.
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_buffering off;
+            proxy_read_timeout 3600s;
+        }
+
+        location /assets/ {
+            expires 1y;
+            add_header Cache-Control "public, immutable";
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header X-Frame-Options "DENY" always;
+            add_header Referrer-Policy "no-referrer" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+            try_files $uri =404;
+        }
+
+        location / {
+            add_header Cache-Control "no-cache" always;
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header X-Frame-Options "DENY" always;
+            add_header Referrer-Policy "no-referrer" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+            try_files $uri $uri/ /index.html;
+        }
+    }
+  vigilo-realip.conf: |
+    {{- if .Values.ui.realIp.enabled }}
+    {{- range .Values.ui.realIp.trustedCidrs }}
+    set_real_ip_from {{ . }};
+    {{- end }}
+    real_ip_header {{ .Values.ui.realIp.header }};
+    real_ip_recursive {{ ternary "on" "off" .Values.ui.realIp.recursive }};
+    {{- else }}
+    # No trusted front proxy
+    {{- end }}
+{{- end }}
