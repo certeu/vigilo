@@ -136,9 +136,9 @@ HTML file to share with the code owners.
 ![White-box: security overview across scanned repositories](docs/images/dashboard.png)
 
 Agents coordinate through an append-only **findings ledger**, not by talking to each
-other. Presets: `vuln` (findings), `vuln_patch` (+ patches), `full` (+ supply-chain and
-integrity). Fix branches can be pushed to GitLab as merge requests; the token never
-reaches the agent.
+other. Supply-chain analysis, integrity analysis and patches can each be switched on
+per job; presets: `vuln` (findings), `vuln_patch` (+ patches), `full` (all three). Fix
+branches can be pushed to GitLab as merge requests; the token never reaches the agent.
 
 **Headless.** `python -m src.headless --source DIR --output DIR` runs the same white-box
 pipeline without the UI, API or database (a private Temporal dev server runs inside) and

@@ -126,6 +126,15 @@ def test_context_includes_ledger_events_survey_and_history(tmp_path: Path) -> No
     assert ctx.count("UNTRUSTED") >= 3
 
 
+def test_context_names_the_stages_of_a_custom_selection(tmp_path: Path) -> None:
+    run, _ws = _workspace(tmp_path)
+    job = Job(run_sca=True, run_integrity=False, run_remediation=False)
+    ctx = ctxmod.build_context(run, job, [])
+    assert ("optional stages: supply-chain analysis on, integrity analysis off, "
+            "patches off") in ctx
+    assert "optional stages: unknown" in ctxmod.build_context(run, None, [])
+
+
 def test_context_caps_size(tmp_path: Path) -> None:
     run, ws = _workspace(tmp_path)
     _jsonl(ws / "deliverables" / "ledger" / "leads.jsonl",

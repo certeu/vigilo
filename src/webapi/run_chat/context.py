@@ -171,6 +171,15 @@ def _untrusted(title: str, body: str, nonce: str, limit: int) -> str:
             f"{body}\n<<END {title} {nonce}>>")
 
 
+def _stages_line(sel: Any) -> str:
+    """The optional stages spelled out: a custom selection has no preset name."""
+    if sel is None:
+        return "unknown"
+    return ", ".join(f"{name} {'on' if on else 'off'}" for name, on in (
+        ("supply-chain analysis", sel.run_sca), ("integrity analysis", sel.run_integrity),
+        ("patches", sel.run_remediation)))
+
+
 def build_context(run: Any, job: Any, history: list[Any], requester: Any = None) -> str:
     """The chat agent's view of the run, at most ``MAX_CONTEXT_CHARS``.
 
@@ -182,7 +191,7 @@ def build_context(run: Any, job: Any, history: list[Any], requester: Any = None)
         "RUN",
         f"status: {run.status}",
         f"current stage: {run.current_phase or 'unknown'}",
-        f"preset: {getattr(job, 'stage_preset', None) or 'unknown'}",
+        f"optional stages: {_stages_line(getattr(job, 'stages', None))}",
     ]
     def own(m: Any) -> bool:
         return requester is None or getattr(m, "created_by", None) == requester

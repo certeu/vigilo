@@ -169,7 +169,7 @@ export function RepoDetail() {
                 {pkgs.length === 0 && (
                   <tr><td className="px-4 py-6 text-center text-slate" colSpan={4}>
                     {latest && scaScanned === false
-                      ? "Supply-chain analysis wasn't part of this analysis (run the full preset to include it)."
+                      ? "Supply-chain analysis wasn't part of this analysis (switch it on in the job to include it)."
                       : latest
                         ? "No vulnerable dependencies found."
                         : "No analyses yet."}

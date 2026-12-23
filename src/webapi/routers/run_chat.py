@@ -35,7 +35,7 @@ from src.audit.redact import redact
 from src.webapi.acl import require_run_access
 from src.webapi.auth.deps import current_active_user
 from src.webapi.db import _session_maker, get_async_session
-from src.webapi.engine.base import DirectionUnsupported, ExecutionEngine
+from src.webapi.engine.base import DirectionUnsupported, ExecutionEngine, job_as_of_run
 from src.webapi.engine.provider import get_engine
 from src.webapi.models import RUN_TERMINAL, Job, Run, RunMessage, RunMessageAttachment, User
 from src.webapi.routers.runs import _may_control
@@ -548,6 +548,8 @@ async def _respond(factory: Any, engine: ExecutionEngine, message_id: uuid.UUID,
             if run is None:
                 return
             job = await session.get(Job, run.job_id)
+            # The stages the run was created with, not the job's current ones.
+            job = job_as_of_run(run, job) if job is not None else None
             # build_context picks the requester's own last messages and other
             # analysts' messages (untrusted) from this window.
             history = [m for m in await _messages(session, run.id)

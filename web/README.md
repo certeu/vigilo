@@ -29,9 +29,9 @@ engine the run goes "running" and the Trace Rail + log pane render immediately.
 ## Screens
 
 - **Login** — email + password.
-- **Dashboard / Runs** — control board: status dot · repository · preset · phase · cost.
+- **Dashboard / Runs** — control board: status dot · repository · stages · phase · cost.
 - **Run detail** — the **Trace Rail** phase spine + live SSE log/evidence pane.
-- **Jobs** — create a job (repo + stage preset + optional target URL) and run it.
+- **Jobs** — create a job (repo + stages + optional target URL) and run it.
 - **Repositories** — attach upload/GitLab sources.
 - **Admin** (admin role) — view model/executor/concurrency/SMTP config.
 
