@@ -136,6 +136,11 @@ class LedgerRun:
                 return result
             return _act
 
+        @activity.defn(name="apply_accepted_risks")
+        async def apply_accepted_risks(input: ActivityInput, digest: str) -> dict:
+            run.calls.append("apply_accepted_risks")
+            return {}
+
         return [
             run_agent, log_phase_transition, read_ledger_work, record_operator_lead,
             log_operator_event, read_operator_outcome, log_workflow_complete,
@@ -144,6 +149,7 @@ class LedgerRun:
             simple("assemble_report"), simple("inject_report_metadata"),
             simple("redact_deliverables", {}),
             simple("count_remediable_findings", {"total": 0, "remediable": 0}),
+            simple("load_accepted_risks", {"digest": ""}), apply_accepted_risks,
         ]
 
     # -- views ----------------------------------------------------------------
@@ -258,6 +264,9 @@ class TestOperatorLane:
         names = fake.names()
         assert names.count("reviewer") == 2
         assert names.count("reporter") == 1
+        # Every review applies the accepted risks; they are read once, after preflight.
+        assert fake.calls.count("apply_accepted_risks") == 2
+        assert fake.calls.count("load_accepted_risks") == 1
         lead = fake.op_leads["OP-1"]
         op_actor = next(a for a, c in fake.agents if c and parse_assignment(c, LEADS_PREFIX) == [lead])
         catch_up_prover = [a for a, c in fake.agents if a.startswith("prover-")][-1]
@@ -271,6 +280,7 @@ class TestOperatorLane:
         assert names.count("reviewer") == 2
         assert names.count("reporter") == 2
         assert names[-2:] == ["reviewer", "reporter"]
+        assert fake.calls.count("apply_accepted_risks") == 2
 
     def test_clean_operator_outcome_does_not_rerun_report(self) -> None:
         fake = LedgerRun(leads=["L-001"], op_finds=False,

@@ -144,6 +144,7 @@ _STATUS_LABEL = {
     "potential": "Potential",
     "unconfirmed": "Unconfirmed",
     "suppressed": "Suppressed by review",
+    "accepted": "Accepted risk (by design)",
 }
 _EVIDENCE_MAX = 5000
 

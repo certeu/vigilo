@@ -7,7 +7,7 @@ parallel agents. Stage and actor names come from src/pipeline/stages.py.
 
 Stages
 ------
-preflight     ``preflight_validation``
+preflight     ``preflight_validation``, then ``load_accepted_risks`` (non-fatal)
 survey        ``surveyor`` → code_analysis_deliverable.md + shared_context.json.
               Then, when enabled, ``supply-chain`` and ``integrity`` start in the
               background (they read the survey) and are collected before review.
@@ -29,7 +29,12 @@ prove         unproven findings (severity order) split into batches of
               prover fails the stage ends with a warning and the run goes on.
 review        ``aggregate_findings`` (ledger + SCA + integrity →
               findings_index.json), ledger evidence files, ``reviewer`` (critic
-              prompt), ``audit_critique`` (non-fatal).
+              prompt), ``audit_critique`` and ``apply_accepted_risks`` (both
+              non-fatal; the latter sets ``status: accepted`` on the findings the
+              critic matched to the repository's accepted risks, which
+              ``load_accepted_risks`` read right after preflight; both are
+              guarded by ``workflow.patched(ACCEPTED_RISKS_PATCH)`` so runs
+              started before them replay unchanged).
 remediation   when enabled and the findings index has findings remediation would
               act on: ``PatchWorkflow`` as a child workflow (otherwise a ``skip``
               event, "no fixable findings"). A failing PatchWorkflow is recorded
@@ -92,6 +97,8 @@ REPORTER_CONTEXT = (
 )
 
 OPERATOR_PATCH = "operator-lane-v1"
+# Runs started before accepted risks existed replay without their two activities.
+ACCEPTED_RISKS_PATCH = "accepted-risks-v1"
 OPERATOR_CONCURRENCY = 2
 OPERATOR_EXTRA_PASSES = 2
 OPERATOR_MAX_NOTES = 10
@@ -113,6 +120,9 @@ class WhiteboxEngineWorkflow:
         self._lane_exit = False     # the lane stops once its queue is empty
         self._next_investigator = 1
         self._next_prover = 1
+        # load_accepted_risks' digest of the accepted risks it read ("" without any)
+        self._accepted_digest = ""
+        self._accepted_on = False
 
     @workflow.query
     def get_progress(self) -> dict[str, Any]:
@@ -131,6 +141,7 @@ class WhiteboxEngineWorkflow:
     @workflow.run
     async def run(self, input: dict[str, Any]) -> dict[str, Any]:
         self._lane_on = workflow.patched(OPERATOR_PATCH)
+        self._accepted_on = workflow.patched(ACCEPTED_RISKS_PATCH)
         self._st.state.start_time = workflow.now().timestamp()
         cfg = ec.pipeline_config(input)  # validated and clamped; unknown keys ignored
         retry = ec.select_retry(cfg)
@@ -158,6 +169,14 @@ class WhiteboxEngineWorkflow:
                 start_to_close_timeout=ec.PREFLIGHT_START_TO_CLOSE,
                 retry_policy=ec.PREFLIGHT_RETRY,
             )
+            # The repository's accepted risks, read before any agent can touch the checkout.
+            # Their digest is kept here, out of the agents' reach, for apply_accepted_risks.
+            if self._accepted_on:
+                try:
+                    loaded = await ec.utility("load_accepted_risks", ai, ec.OPTIONAL_RETRY)
+                    self._accepted_digest = str((loaded or {}).get("digest") or "")
+                except Exception as exc:
+                    workflow.logger.warning("Reading accepted risks failed (non-fatal): %s", exc)
             await ec.log_stage(ai, "preflight", "complete", retry)
             if self._lane_on:
                 lane.append(asyncio.create_task(self._operator_lane(ai, retry)))
@@ -457,6 +476,16 @@ class WhiteboxEngineWorkflow:
             await ec.utility("audit_critique", ai, ec.OPTIONAL_RETRY)
         except Exception as exc:
             workflow.logger.warning("Critique audit failed (non-fatal): %s", exc)
+        # Deterministic: the critic's accepted_risk marks become status "accepted".
+        if self._accepted_on:
+            try:
+                await workflow.execute_activity(
+                    "apply_accepted_risks", args=[ai, self._accepted_digest],
+                    start_to_close_timeout=ec.UTILITY_START_TO_CLOSE,
+                    retry_policy=ec.OPTIONAL_RETRY,
+                )
+            except Exception as exc:
+                workflow.logger.warning("Applying accepted risks failed (non-fatal): %s", exc)
 
         self._st.at("review", None)
         await ec.log_stage(ai, "review", "complete", retry)

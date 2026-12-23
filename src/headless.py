@@ -489,11 +489,34 @@ def build_result(options: Options, state: RunState) -> dict[str, Any]:
         "summary": summary_text(status, state.reason, findings, excluded, reviewed),
         "findings": findings,
         "excluded": excluded,
+        "accepted_risks": accepted_risks_summary(_load_json(deliverables / "accepted_risks_report.json")),
         "coverage": {k: coverage[k] for k in ("leads_total", "leads_open", "findings_total", "outcomes")
                      if k in coverage},
         "usage": usage_from(state.progress),
         "duration_ms": int((time.time() - state.started) * 1000),
     }
+
+
+def accepted_risks_summary(report: Any) -> dict[str, Any] | None:
+    """The repository's accepted risks and what they matched (None without the file)."""
+    if not isinstance(report, dict):
+        return None
+    entries = []
+    for e in report.get("entries") if isinstance(report.get("entries"), list) else []:
+        if not isinstance(e, dict) or not _text(e.get("id"), 64):
+            continue
+        entries.append({
+            "id": _text(e.get("id"), 64),
+            "title": _text(e.get("title"), 500),
+            "reference": _text(e.get("reference"), 1000),
+            "review_by": _text(e.get("review_by"), 20),
+            "review_overdue": e.get("review_overdue") is True,
+            "matched": [_text(m.get("id"), 64) for m in e.get("matched_findings") or []
+                        if isinstance(m, dict) and m.get("id")][:MAX_FINDINGS],
+        })
+    problems = report.get("problems") if isinstance(report.get("problems"), list) else []
+    return {"source": _text(report.get("source"), 200), "entries": entries[:MAX_FINDINGS],
+            "problems": [p for p in (_text(x, 1000) for x in problems[:MAX_FINDINGS]) if p]}
 
 
 def fold_findings(index: dict[str, Any], annotations: dict[str, Any],
@@ -510,6 +533,10 @@ def fold_findings(index: dict[str, Any], annotations: dict[str, Any],
                 continue
             if entry.get("status") == "suppressed":
                 excluded.append(_excluded(finding, "suppressed_by_verdict"))
+            elif entry.get("status") == "accepted":
+                # Matched to an entry of the repository's .vigilo/accepted-risks.yml.
+                excluded.append(_excluded(finding, "accepted_risk",
+                                          accepted_risk=_text(entry.get("accepted_risk"), 64)))
             elif finding.pop("_include", True) is False:
                 excluded.append(_excluded(finding, "excluded_by_review"))
             else:
@@ -606,7 +633,8 @@ def summary_text(status: str, reason: str | None, findings: list[dict[str, Any]]
     }.get(status, "Vigilo white-box review.")
     body = f" {len(findings)} finding(s) reported" + (f" ({breakdown})" if breakdown else "") + "."
     if excluded:
-        body += f" {len(excluded)} finding(s) excluded as refuted, out of report scope or duplicate."
+        body += (f" {len(excluded)} finding(s) excluded as refuted, out of report scope, duplicate "
+                 "or an accepted risk of the repository.")
     if not reviewed:
         body += " The adversarial review step did not run, so severities are the agents' own."
     return head + body

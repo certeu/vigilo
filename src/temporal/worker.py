@@ -330,6 +330,8 @@ ALL_ACTIVITIES = [
     activities.materialize_ledger_evidence,
     activities.attach_workspace,
     activities.audit_critique,
+    activities.load_accepted_risks,
+    activities.apply_accepted_risks,
     activities.verify_patches,
     activities.assemble_report,
     activities.inject_report_metadata,

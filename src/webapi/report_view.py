@@ -203,6 +203,9 @@ def build_report_view(data_dir: str, session_id: str, commit: str = "") -> dict 
                           and _text(a.get("evidence_supports_status")).lower() == "false" else _text(f.get("verdict"))),
                 "possible_false_positive": bool(a.get("possible_false_positive")),
                 "in_report": a.get("include_in_report", True) is not False,
+                # an accepted risk of the repository (.vigilo/accepted-risks.yml): the
+                # entry it matched; shown in its own section, never counted as an issue
+                "accepted_risk": _text(f.get("accepted_risk")) if _text(f.get("status")) == "accepted" else "",
                 "cwe": _text(f.get("cwe")),
                 "location": _location(f),
                 "description": _text(f.get("description") or sv.get("description") or f.get("notes")),
@@ -269,6 +272,38 @@ def build_report_view(data_dir: str, session_id: str, commit: str = "") -> dict 
         # analysis switched off, or it failed): "0 dependency issues" would read as a
         # clean result.
         "dependencies_checked": isinstance(sca_doc, dict) or bool(_list(index["by_type"].get("supply_chain"))),
+        "accepted_risks": _accepted_risks(_json(data_dir, session_id, "accepted_risks_report.json")),
+    }
+
+
+def _accepted_risks(doc: Any) -> dict | None:
+    """The repository's accepted risks and what they matched, or None without the file."""
+    if not isinstance(doc, dict):
+        return None
+    entries = []
+    for e in _list(doc.get("entries"))[:200]:
+        if not isinstance(e, dict) or not _text(e.get("id")):
+            continue
+        scope = e.get("scope") if isinstance(e.get("scope"), dict) else {}
+        entries.append({
+            "id": _text(e.get("id")),
+            "title": _text(e.get("title")),
+            "routes": _items(scope.get("routes")),
+            "components": _items(scope.get("components")),
+            "files": _items(scope.get("files")),
+            "exposure": _text(scope.get("exposure")),
+            "rationale": _text(e.get("rationale")),
+            "reference": _text(e.get("reference")),
+            "accepted_by": _text(e.get("accepted_by")),
+            "accepted_on": _text(e.get("accepted_on")),
+            "review_by": _text(e.get("review_by")),
+            "review_overdue": e.get("review_overdue") is True,
+            "findings": [_text(m.get("id")) for m in _list(e.get("matched_findings")) if isinstance(m, dict) and m.get("id")],
+        })
+    return {
+        "source": _text(doc.get("source")),
+        "entries": entries,
+        "problems": [_text(p) for p in _list(doc.get("problems"))[:100] if _text(p)],
     }
 
 
@@ -295,19 +330,23 @@ def _align_with_report(findings: list[dict], report_md: str) -> None:
     byid: dict[str, list[dict]] = {}
     for f in findings:
         byid.setdefault(f["id"], []).append(f)
-        f.update(hardening=bool(table) or not f["in_report"], member_of="", members=[])
+        f.update(hardening=(bool(table) or not f["in_report"]) and not f.get("accepted_risk"),
+                 member_of="", members=[])
     leads = {row["id"] for row in table if row["id"] in byid}
     grouped: set[str] = set()
     for row in table:
         for m in byid.get(row["id"], []) + [x for mid in row["members"] for x in byid.get(mid, [])]:
             m["hardening"] = False                       # listed in the table: reported
+        if any(f.get("accepted_risk") for f in byid.get(row["id"], [])):
+            continue                                     # accepted: its own section, not a lead
         if row["id"] not in byid:
             continue
         for lead in byid[row["id"]]:
             lead.update(title=row["title"] or lead["title"], severity=row["severity"] or lead["severity"])
         lead = byid[row["id"]][0]
         for mid in dict.fromkeys(row["members"]):        # in order, without repeats
-            if mid == row["id"] or mid in leads or mid in grouped or mid not in byid:
+            if mid == row["id"] or mid in leads or mid in grouped or mid not in byid \
+                    or byid[mid][0].get("accepted_risk"):
                 continue
             grouped.add(mid)
             for m in byid[mid]:

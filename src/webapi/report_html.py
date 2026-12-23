@@ -78,6 +78,7 @@ def _finding(f: dict) -> dict:
         "proof_script": f["proof_script"], "patches": f["patches"], "evidence": f.get("evidence", ""),
         "legit": f.get("legitimate_reason", ""), "combines": f.get("combines", []),
         "hardening": f.get("hardening", False), "member_of": f.get("member_of", ""),
+        "accepted_risk": f.get("accepted_risk", ""),
         "members": [{"id": m["id"], "title": m["title"], "location": m["location"], "prover": m["proof"],
                      "proof_script": m["proof_script"], "severity": m["severity"]} for m in f.get("members", [])],
         "member_ids": " ".join(m["id"] for m in f.get("members", [])),
@@ -117,6 +118,7 @@ def page_data(view: dict, *, name: str, commit: str = "", branch: str = "", sour
         "live_target": view.get("live_target", ""),
         "models": view.get("models", []),
         "dependencies_checked": view.get("dependencies_checked", True),
+        "accepted_risks": view.get("accepted_risks"),
         "scope_html": [_render(p) for p in summary.get("scope", [])],
         "risks_html": [_render(p) for p in summary.get("risks", [])],
         "priorities_html": [_render(p) for p in summary.get("priorities", [])],
@@ -136,7 +138,8 @@ def _safe_json(obj) -> str:
 def render(data: dict) -> str:
     css, js = _assets()
     title = f"{data['name']} — security assessment"
-    reported = sum(1 for f in data["findings"] if not f.get("member_of") and not f.get("hardening"))
+    reported = sum(1 for f in data["findings"]
+                   if not f.get("member_of") and not f.get("hardening") and not f.get("accepted_risk"))
     subtitle = f"{reported} reported issue{'' if reported == 1 else 's'} · white-box assessment by Vigilo"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">

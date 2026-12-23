@@ -596,6 +596,7 @@ class FakeRun:
         self.agents: list[tuple[str, str | None]] = []
         self.stages: list[tuple[str, str]] = []
         self.calls: list[str] = []
+        self.accepted_digests: list[str] = []
         self.reads = 0
         self.in_flight = 0
         self.max_in_flight: dict[str, int] = {}
@@ -648,6 +649,14 @@ class FakeRun:
             run.calls.append("count_remediable_findings")
             return {"total": run.remediable, "remediable": run.remediable}
 
+        @activity.defn(name="apply_accepted_risks")
+        async def apply_accepted_risks(input: ActivityInput, digest: str) -> dict:
+            run.calls.append("apply_accepted_risks")
+            run.accepted_digests.append(digest)
+            if "apply_accepted_risks" in run.fail_activities:
+                raise ApplicationError("apply_accepted_risks broke", type="ExecutionError", non_retryable=True)
+            return {}
+
         def simple(name: str, result: Any = None) -> Any:
             @activity.defn(name=name)
             async def _act(input: ActivityInput) -> Any:
@@ -661,6 +670,7 @@ class FakeRun:
             run_agent, log_phase_transition, read_ledger_work, log_workflow_complete,
             simple("preflight_validation"), simple("aggregate_findings"),
             simple("materialize_ledger_evidence", {}), simple("audit_critique", {}),
+            simple("load_accepted_risks", {"present": True, "digest": "d1"}), apply_accepted_risks,
             simple("rebuild_git", True), simple("export_patches", {"exported": ["fix/VG-001"]}),
             simple("verify_patches", {}), simple("assemble_report"),
             simple("inject_report_metadata"), simple("redact_deliverables", {}),
@@ -745,6 +755,14 @@ class TestWhiteboxEngineWorkflow:
         assert ctx["reporter"] and "_exploitation_evidence.md" in ctx["reporter"]
 
         assert fake.calls.index("aggregate_findings") < fake.calls.index("audit_critique")
+        # Accepted risks: read before any agent runs, applied after the critique and
+        # before remediation decides what to patch.
+        assert fake.calls.index("preflight_validation") < fake.calls.index("load_accepted_risks") \
+            < fake.calls.index("aggregate_findings")
+        assert fake.calls.index("audit_critique") < fake.calls.index("apply_accepted_risks") \
+            < fake.calls.index("rebuild_git")
+        # the digest load returned before any agent ran reaches apply through the workflow
+        assert fake.accepted_digests == ["d1"]
         assert fake.calls.index("rebuild_git") < fake.calls.index("export_patches") < fake.calls.index("verify_patches")
         assert fake.calls.index("verify_patches") < fake.calls.index("assemble_report")
         assert "attach_workspace" not in fake.calls  # child mode
@@ -877,11 +895,15 @@ class TestFailureSemantics:
 
     def test_non_fatal_utilities_use_capped_retries(self) -> None:
         fake = FakeRun(leads=LEADS[:1], findings=[],
-                       fail_activities={"materialize_ledger_evidence", "audit_critique"})
+                       fail_activities={"materialize_ledger_evidence", "audit_critique",
+                                        "load_accepted_risks", "apply_accepted_risks"})
         result, err = asyncio.run(_execute(WhiteboxEngineWorkflow, fake, _wf_input("vuln")))
         assert err is None, err
         assert result["status"] == "completed"
         assert fake.calls.count("audit_critique") == 1  # non-retryable error: one attempt
+        assert fake.calls.count("load_accepted_risks") == 1
+        assert fake.calls.count("apply_accepted_risks") == 1
+        assert fake.accepted_digests == [""]   # load failed: nothing may be accepted
 
 
 class TestPatchWorkflow:

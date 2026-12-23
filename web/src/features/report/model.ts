@@ -29,6 +29,8 @@ export interface ReportFinding {
   proof: string;
   possible_false_positive: boolean;
   in_report: boolean;
+  /** The repository's accepted risk this finding matched (.vigilo/accepted-risks.yml), or "". */
+  accepted_risk?: string;
   cwe: string;
   location: string;
   description: string;
@@ -87,6 +89,29 @@ export interface ReportMeta {
   context: { description?: string; focus?: string | string[]; avoid?: string | string[] };
 }
 
+export interface AcceptedRisk {
+  id: string;
+  title: string;
+  routes: string[];
+  components: string[];
+  files: string[];
+  exposure: string;
+  rationale: string;
+  reference: string;
+  accepted_by: string;
+  accepted_on: string;
+  review_by: string;
+  review_overdue: boolean;
+  /** IDs of the findings of this run that matched it. */
+  findings: string[];
+}
+
+export interface AcceptedRisks {
+  source: string;
+  entries: AcceptedRisk[];
+  problems: string[];
+}
+
 export interface ReportViewData {
   exists: boolean;
   findings?: ReportFinding[];
@@ -100,6 +125,8 @@ export interface ReportViewData {
   live_target?: string;
   /** False when the run did not check third-party libraries (no supply-chain analysis). */
   dependencies_checked?: boolean;
+  /** The repository's accepted risks; null when it declares none. */
+  accepted_risks?: AcceptedRisks | null;
   meta?: ReportMeta;
 }
 
@@ -146,6 +173,8 @@ export const FIX_OUTCOMES: [string, string][] = [
 export const DEPENDENCY_INTRO =
   "Known vulnerabilities (CVEs) in the third-party libraries this project uses. Each one is rated by whether the vulnerable part of the library is actually reachable from this application: a critical CVE in a library function the application never calls is rated low or informational. The usual fix is to upgrade the library to the \"Fixed in\" version.";
 
+export const ACCEPTED_INTRO =
+  "Behaviour the repository documents as accepted by design. Findings that lie fully inside one of these decisions are listed here and not counted as issues; anything beyond an accepted scope is reported as a normal issue.";
 export const HARDENING_INTRO =
   "Weaknesses Vigilo did not count as reported issues: not exploitable as found, contained by the deployment, or library vulnerabilities whose vulnerable code the application does not reach. Worth fixing when convenient.";
 
@@ -189,8 +218,9 @@ export function proofLabel(proof: string): string {
   return PROOF[proof]?.[0] ?? "";
 }
 
-export const isReported = (f: ReportFinding) => !f.member_of && !f.hardening;
-export const isHardening = (f: ReportFinding) => !f.member_of && !!f.hardening;
+export const isAccepted = (f: ReportFinding) => !!f.accepted_risk;
+export const isReported = (f: ReportFinding) => !f.member_of && !f.hardening && !isAccepted(f);
+export const isHardening = (f: ReportFinding) => !f.member_of && !!f.hardening && !isAccepted(f);
 export const isDemonstrated = (f: ReportFinding) => (f.demonstrated_by ?? (f.proof === "confirmed" ? [f.id] : [])).length > 0;
 export const isPartly = (f: ReportFinding) => !isDemonstrated(f) && (f.partial_by ?? []).length > 0;
 
