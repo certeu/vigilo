@@ -40,6 +40,7 @@ ACTIVITY_KINDS = frozenset({
     "agent.started", "agent.finished", "agent.failed", "agent.retrying",
     "operator.received", "operator.guidance", "operator.started", "operator.finished",
     "operator.failed", "operator.rejected",
+    "run.note",  # preflight: whether the run tests logged in (cookie names only)
 })
 
 

@@ -53,6 +53,7 @@ OPERATOR_KINDS = frozenset({
     OPERATOR_RECEIVED, OPERATOR_GUIDANCE, OPERATOR_STARTED,
     OPERATOR_FINISHED, OPERATOR_FAILED, OPERATOR_REJECTED,
 })
+RUN_NOTE = "run.note"
 
 LEVELS = ("debug", "info", "warn", "error")
 
@@ -185,6 +186,11 @@ class EventLog:
             f"run {self.run_id} started against {target or 'source code only'}",
             stage=RUN_STAGE, actor="engine", target=target, engine=engine,
         )
+
+    def note(self, stage: str, actor: str, msg: str, level: str = "info", **data: Any) -> RunEvent:
+        """A notable fact about the run that is neither a stage nor an agent
+        transition (e.g. "session cookie accepted"). ``msg`` is shown in the run log."""
+        return self.emit(RUN_NOTE, msg, stage=stage, actor=actor, level=level, **data)
 
     def stage(self, stage: str, event: str, **data: Any) -> RunEvent:
         """``event``: ``start``, ``complete``, ``skip``, or — for a stage that

@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -705,77 +706,151 @@ async def run_agent(agent_name: str, input: ActivityInput) -> dict[str, Any]:
 # Preflight validation
 # ---------------------------------------------------------------------------
 
-async def _preflight_cookie_check(input: ActivityInput) -> None:
-    """Validate the job's session-cookie credential against the target, so an expired
-    cookie fails the run now instead of every agent testing logged out.
+_LOGIN_KW = ("/login", "/auth", "/sso", "/cas/", "/oauth", "signin")
 
-    The cookie value is a session secret: this check logs neither it nor exception
-    messages (which can quote it, e.g. httpx's ``Illegal header value b'...'``)."""
+
+def _cookie_header_problem(value: str) -> str | None:
+    """Why the agents cannot log in with ``value``, or None. Never quotes it.
+
+    Uses the agents' own parser, so a value this accepts yields cookies to set."""
+    from src.services.prompt_manager import _parse_cookie_header
+
+    if any(c in value for c in "\r\n"):
+        return "it contains line breaks (was something other than the cookie pasted?)"
+    if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in value):
+        return "it contains control characters"
+    if value[:7].lower() == "cookie:":
+        return "it starts with \"Cookie:\" (paste only the header's value)"
+    if not _parse_cookie_header(value):
+        return "it has no name=value pair"
+    return None
+
+
+_COOKIE_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}")
+
+
+def _loggable_cookie_name(name: str, value: str) -> str:
+    """The cookie's name for the run log, or a placeholder when the "name" may be a
+    secret: a pasted bare token ("dG9rZW4=" splits into name "dG9rZW4", value "")
+    has no value, and redaction only knows values."""
+    if not value.strip("=") or not _COOKIE_NAME.fullmatch(name):
+        return "(unnamed)"
+    return name
+
+
+def _looks_logged_out(resp: Any) -> bool:
+    """401/403, or a redirect to something that looks like a login page."""
+    if resp.status_code in (401, 403):
+        return True
+    if resp.status_code in (301, 302, 303, 307, 308):
+        loc = (resp.headers.get("location") or "").lower()
+        return any(kw in loc for kw in _LOGIN_KW)
+    return False
+
+
+async def _preflight_cookie_check(input: ActivityInput) -> None:
+    """Check the job's session cookie against the target and say in the run log what
+    was found, so the run page shows whether the run tests logged in.
+
+    Fails the run when the cookie cannot be sent or the target rejects it. When the
+    target answers the same without the cookie (a public start page), the check
+    cannot tell whether the session is valid and says so instead of "validated".
+
+    The cookie value is a session secret: neither the run log nor the worker log gets
+    it, or exception messages that can quote it (e.g. httpx's ``Illegal header value
+    b'...'``). Cookie names are logged; they say which session is used."""
     if not (input.web_url and (input.auth or {}).get("cookie")):
         return
+    from src.audit.session import AuditSession
+    from src.types.audit import SessionMetadata
+
+    audit = AuditSession(SessionMetadata(
+        id=input.session_id, web_url=input.web_url, repo_path=input.repo_path,
+        output_path=input.output_path,
+    ))
+    await audit.initialize(input.workflow_id)
+
+    async def note(msg: str, level: str = "info", **data: object) -> None:
+        getattr(logger, {"warn": "warning"}.get(level, level))("Preflight: %s", msg)
+        await audit.note("preflight", "logged-in-testing", msg, level, **data)
+
     cookie_cfg = await _with_cookie_login(None, input, "whitebox/surveyor")
     auth_cfg = (cookie_cfg or {}).get("authentication", {})
-    if auth_cfg.get("login_type") == "cookie" and auth_cfg.get("cookie_header"):
-        cookie_val = auth_cfg["cookie_header"]
+    cookie_val = auth_cfg.get("cookie_header") if auth_cfg.get("login_type") == "cookie" else None
+    if not cookie_val:
+        await note("the job has a session cookie, but it could not be loaded: "
+                   "testing unauthenticated", "warn")
+        return
+    # Surrounding whitespace, as the agents' login step strips it
+    # (prompt_manager._build_whitebox_login).
+    cookie_val = cookie_val.strip()
+    problem = _cookie_header_problem(cookie_val)
+    if problem:
+        await note(f"session cookie rejected: {problem}", "error")
+        raise ApplicationError(
+            f"The job's session cookie cannot be used: {problem}. Copy the value of the "
+            "Cookie request header again and update the credential selected on the job.",
+            type="ConfigurationError", non_retryable=True,
+        )
+    from src.services.prompt_manager import _parse_cookie_header
+
+    names = [_loggable_cookie_name(n, v) for n, v in _parse_cookie_header(cookie_val)]
+    shown = ", ".join(names[:5]) + (", …" if len(names) > 5 else "")
+    await note(f"logged-in testing with a session cookie ({len(names)} cookie(s): {shown}); "
+               "values are masked", cookies=names[:20])
+    import httpx
+
+    # Skip TLS verification for self-signed certificates
+    # (matches the preflight reachability check below)
+    async with httpx.AsyncClient(timeout=30, verify=False, follow_redirects=False) as client:
         try:
-            import httpx
-            _LOGIN_KW = ("/login", "/auth", "/sso", "/cas/", "/oauth", "signin")
-            # Skip TLS verification for self-signed certificates
-            # (matches existing preflight reachability check below)
-            async with httpx.AsyncClient(
-                timeout=30, verify=False, follow_redirects=False,
-            ) as client:
-                resp = await client.get(
-                    input.web_url, headers={"Cookie": cookie_val},
-                )
-            expired = False
-            status = resp.status_code
-            if status in (401, 403):
-                expired = True
-            elif status in (301, 302, 303, 307, 308):
-                loc = (resp.headers.get("location") or "").lower()
-                if any(kw in loc for kw in _LOGIN_KW):
-                    expired = True
-            if expired:
-                raise ApplicationError(
-                    "The job's session cookie has expired or is invalid. "
-                    "Log in again in the browser and update the cookie "
-                    "credential selected on the job.",
-                    type="ConfigurationError",
-                    non_retryable=True,
-                )
-            # 404 = auth filter accepted the cookie, route just doesn't
-            # exist. Typical when web_url is the bare host of an API
-            # with no `/` handler (e.g. Spring returns 404 JSON only
-            # AFTER the security filter passes — a bad cookie would
-            # have produced 401 before routing).
-            if status == 404:
-                logger.info(
-                    "Pre-supplied cookie validated (404 at %s: auth passed, no `/` handler)",
-                    input.web_url,
-                )
-            elif 500 <= status < 600:
-                logger.warning(
-                    "Pre-supplied cookie check inconclusive: target returned %d. "
-                    "Cookie state cannot be confirmed; continuing.",
-                    status,
-                )
-            else:
-                logger.info(
-                    "Pre-supplied cookie validated successfully (status %d)",
-                    status,
-                )
-        except ApplicationError:
-            raise
+            # UTF-8 bytes, as curl sends them (httpx would refuse non-ASCII text).
+            with_cookie = await client.get(
+                input.web_url, headers={"Cookie": cookie_val.encode()})
         except Exception as exc:
             # Only the exception type: its message may quote the header value.
-            hint = (
-                " (the cookie is not a valid HTTP header value)"
-                if type(exc).__name__ == "LocalProtocolError" else ""
+            await note(f"session cookie check skipped: {type(exc).__name__}", "warn",
+                       result="skipped")
+            return
+        if _looks_logged_out(with_cookie):
+            await note(f"session cookie expired or invalid: the target answered "
+                       f"{with_cookie.status_code} with it", "error",
+                       result="expired", status_with_cookie=with_cookie.status_code)
+            raise ApplicationError(
+                "The job's session cookie has expired or is invalid. "
+                "Log in again in the browser and update the cookie "
+                "credential selected on the job.",
+                type="ConfigurationError",
+                non_retryable=True,
             )
-            logger.warning(
-                "Cookie validation skipped (non-fatal): %s%s", type(exc).__name__, hint,
-            )
+        if with_cookie.status_code >= 500:
+            await note(f"session cookie check inconclusive: the target answered "
+                       f"{with_cookie.status_code}", "warn",
+                       result="inconclusive", status_with_cookie=with_cookie.status_code)
+            return
+        try:
+            # Short: it can only turn "accepted" into "inconclusive", and the
+            # preflight activity has a 2-minute budget for all of its checks.
+            client.cookies.clear()  # what the first answer set must not go along
+            without = await client.get(input.web_url, timeout=10)
+        except Exception as exc:
+            await note(f"session cookie check inconclusive: the request without the cookie "
+                       f"failed ({type(exc).__name__})", "warn", result="inconclusive",
+                       status_with_cookie=with_cookie.status_code)
+            return
+    # ``result`` repeats the outcome because redaction masks every word that equals
+    # a cookie value (e.g. a consent cookie "accepted"); it can rarely hit that too.
+    data = {"status_with_cookie": with_cookie.status_code,
+            "status_without_cookie": without.status_code}
+    if _looks_logged_out(without):
+        await note(f"session cookie accepted: the target answered {with_cookie.status_code} "
+                   f"with it and {without.status_code} without", result="accepted", **data)
+    else:
+        await note(
+            f"session cookie check inconclusive: {input.web_url} answers "
+            f"{without.status_code} without the cookie too, so this check cannot tell "
+            "whether the session is valid. Watch the survey stage for login redirects.",
+            "warn", result="inconclusive", **data)
 
 
 @activity.defn

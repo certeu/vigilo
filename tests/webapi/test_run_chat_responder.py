@@ -126,6 +126,16 @@ def test_context_includes_ledger_events_survey_and_history(tmp_path: Path) -> No
     assert ctx.count("UNTRUSTED") >= 3
 
 
+def test_context_says_whether_the_run_tests_logged_in(tmp_path: Path) -> None:
+    run, ws = _workspace(tmp_path)
+    _jsonl(ws / "events.jsonl", [
+        {"kind": "run.note", "msg": "session cookie accepted: the run tests logged in",
+         "stage": "preflight", "ts": "2026-12-18T10:00:00Z", "data": {"result": "accepted"}},
+    ])
+    ctx = ctxmod.build_context(run, Job(stage_preset="vuln"), [])
+    assert "session cookie accepted" in ctx
+
+
 def test_context_caps_size(tmp_path: Path) -> None:
     run, ws = _workspace(tmp_path)
     _jsonl(ws / "deliverables" / "ledger" / "leads.jsonl",
