@@ -81,10 +81,9 @@ async def delete_credential(
     if cred is None or (cred.owner_id != user.id and user.role != ROLE_ADMIN):
         # Another user's credential is indistinguishable from a missing one.
         raise HTTPException(status_code=404, detail="Credential not found")
-    # Jobs that selected this cookie credential lose the reference (their runs go back
-    # to unauthenticated testing) rather than blocking the deletion or pointing at
-    # nothing. Runs already in flight keep the copy stored in their own run record
-    # until they end.
+    # Jobs and runs that selected this cookie credential lose the reference (they go
+    # back to unauthenticated testing) rather than blocking the deletion or pointing
+    # at nothing.
     # In-flight runs that use this credential (as the job's cookie or the repository's
     # GitLab token) lose their stored secret: deleting a credential revokes it now.
     active_runs = (
@@ -94,12 +93,18 @@ async def delete_credential(
         .where(
             Run.status.notin_(tuple(RUN_TERMINAL)),
             or_(Job.target_credential_id == cred_id,
+                Run.target_credential_id == cred_id,
                 Repository.default_credential_id == cred_id),
         )
     )
     await session.execute(delete(RunSecret).where(RunSecret.run_id.in_(active_runs)))
     await session.execute(
         update(Job).where(Job.target_credential_id == cred_id).values(target_credential_id=None)
+    )
+    # Runs keep a copy of their job's cookie choice: a queued run must not start with
+    # a deleted credential (and the foreign key would refuse the deletion).
+    await session.execute(
+        update(Run).where(Run.target_credential_id == cred_id).values(target_credential_id=None)
     )
     await session.execute(
         update(Repository).where(Repository.default_credential_id == cred_id)

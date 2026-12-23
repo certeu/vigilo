@@ -257,6 +257,23 @@ async def test_context_given_to_responder_has_history(client, user_token, monkey
     assert json.dumps("x")  # keep json import used
 
 
+async def test_context_names_the_runs_own_stages_after_the_job_is_edited(
+        client, user_token, monkeypatch) -> None:
+    seen: list[str] = []
+
+    async def _spy(question, context, backend=None, model=None, images=()):
+        seen.append(context)
+        return responder.ChatAnswer(reply="ok", direction=None, model="spy")
+    monkeypatch.setattr(responder, "answer", _spy)
+    run = await _start_run(client, user_token)   # the job's preset is "vuln"
+    r = await client.patch(f"/jobs/{run['job_id']}", headers=H(user_token),
+                           json={"stage_preset": "full"})
+    assert r.status_code == 200, r.text
+    await _post(client, user_token, run["id"], "which stages run?")
+    await _settle()
+    assert "preset: vuln" in seen[0]
+
+
 async def test_send_to_agents_offered_for_your_messages_that_sent_nothing(
         client, user_token, session_maker, monkeypatch) -> None:
     """The model decides what becomes work; whenever it sent nothing, the author can

@@ -81,7 +81,8 @@ class MockEngine:
         events = EventLog(
             os.path.join(run.data_dir, "repo", ".vigilo", run.session_id), run.session_id
         )
-        events.run_started(job.target_url or "")
+        from src.webapi.engine.base import job_as_of_run
+        events.run_started(job_as_of_run(run, job).target_url or "")
         for stage, actor in (
             ("preflight", None),
             ("survey", "surveyor"),

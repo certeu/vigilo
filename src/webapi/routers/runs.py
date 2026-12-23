@@ -134,7 +134,7 @@ def run_to_read(r: Run) -> RunRead:
         trigger_type=r.trigger_type, status=r.status, current_phase=r.current_phase,
         session_id=r.session_id, workflow_id=r.workflow_id,
         total_cost_usd=r.total_cost_usd, error_summary=r.error_summary,
-        commit_sha=r.commit_sha,
+        commit_sha=r.commit_sha, stage_preset=r.stage_preset, target_url=r.target_url,
         started_at=r.started_at, finished_at=r.finished_at, created_at=r.created_at,
     )
 
