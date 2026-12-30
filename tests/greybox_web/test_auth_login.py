@@ -22,7 +22,7 @@ from src.greybox_web.netguard import Budget, GuardedHttpClient, NetPolicy
 from src.greybox_web.scope import ScopePolicy
 from src.greybox_web.tools import ToolContext, auth
 from tests.greybox_web.conftest import FAST_LIMITS
-from tests.greybox_web.fixtures import fjord_intranet, ledgerline_api, lumen_boards
+from tests.greybox_web.fixtures import fjord_intranet, ledgerline_api, lumen_boards, totp_app
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -43,7 +43,8 @@ def accounts(name: str) -> dict[str, dict]:
 
 
 @asynccontextmanager
-async def ctx_for(url: str, name: str):
+async def ctx_for(url: str, name: str | None = None,
+                  accts: dict[str, dict] | None = None):
     port = urlsplit(url).port
     scope = ScopePolicy.from_dict({
         "allowed_hosts": ["127.0.0.1"], "allowed_schemes": ["http"],
@@ -53,7 +54,7 @@ async def ctx_for(url: str, name: str):
     client = GuardedHttpClient(
         scope=scope, budget=Budget(300, 300), policy=NetPolicy(allow_private=True),
         rate_limit_rps=50, request_timeout_s=5, recorder=rec)
-    accts = accounts(name)
+    accts = accts if accts is not None else accounts(name or "")
     try:
         yield (lambda params: ToolContext(
             http=client.bind("auth.login"), base_url=url, scope=scope,
@@ -71,6 +72,13 @@ def servers():
            "lumen": started[2][1]}
     for s, _ in started:
         s.should_exit = True
+
+
+@pytest.fixture(scope="module")
+def totp_server():
+    server, url = totp_app.serve(0)
+    yield url
+    server.should_exit = True
 
 
 def _established(res) -> dict:
@@ -142,6 +150,76 @@ async def test_wrong_password_is_rejected_not_established(servers):
                   "user_field": "username"})
         ctx.account_credentials = lambda label: {"user": "omar", "password": "nope"}
         res = await auth.login(ctx)
+        assert res.counts.get("established") == 0
+        assert client.sessions() == []
+
+
+async def test_html_totp_login_completes_the_challenge(totp_server):
+    url = totp_server
+    acct = totp_app.ACCOUNTS["mira"]
+    creds = {"mira": {"user": "mira", "password": acct["password"],
+                      "totp_secret": acct["totp_secret"]}}
+    async with ctx_for(url, accts=creds) as (mk, client, rec):
+        facts = _established(await auth.login(mk({
+            "url": url + "login", "account": "mira", "user_field": "username"})))
+        assert facts["cookie_names"] == ["session"]
+        me = await client.bind("t").get(url + "me", session="mira")
+        assert me.status == 200 and '"mira"' in me.text
+        assert rec.rows[-1].identity == "mira"
+        assert acct["totp_secret"] not in json.dumps(facts)
+
+
+@pytest.mark.parametrize("totp_field", [None, "otp"])
+async def test_json_totp_login_resends_with_the_code(totp_server, totp_field):
+    url = totp_server
+    acct = totp_app.ACCOUNTS["mira"]
+    creds = {"mira": {"user": acct["email"], "password": acct["password"],
+                      "totp_secret": acct["totp_secret"],
+                      **({"totp_field": totp_field} if totp_field else {})}}
+    async with ctx_for(url, accts=creds) as (mk, client, rec):
+        facts = _established(await auth.login(mk({
+            "url": url + "api/session", "account": "mira",
+            "user_field": "email", "body": "json"})))
+        assert facts["authorization"] is True
+        me = await client.bind("t").get(url + "api/me", session="mira")
+        assert me.status == 200 and '"mira"' in me.text
+        assert rec.rows[-1].identity == "mira"
+        assert any(f'"{totp_field or "totp"}"' in (r.request_body or "")
+                   for r in rec.rows)
+
+
+async def test_single_step_form_login_includes_the_totp_code(totp_server):
+    url = totp_server
+    acct = totp_app.ACCOUNTS["mira"]
+    creds = {"mira": {"user": "mira", "password": acct["password"],
+                      "totp_secret": acct["totp_secret"]}}
+    async with ctx_for(url, accts=creds) as (mk, client, rec):
+        facts = _established(await auth.login(mk({
+            "url": url + "login-single", "account": "mira",
+            "user_field": "username"})))
+        assert "session" in facts["cookie_names"]
+        baseline = next(r for r in rec.rows if "vgl" in (r.request_body or ""))
+        assert "otp=" not in (baseline.request_body or "")
+        me = await client.bind("t").get(url + "me", session="mira")
+        assert me.status == 200 and '"mira"' in me.text
+
+
+async def test_wrong_totp_secret_is_rejected(totp_server):
+    url = totp_server
+    acct = totp_app.ACCOUNTS["mira"]
+    wrong = "GEZDGNBVGY3TQOJQ"
+    html_creds = {"mira": {"user": "mira", "password": acct["password"],
+                           "totp_secret": wrong}}
+    async with ctx_for(url, accts=html_creds) as (mk, client, _rec):
+        res = await auth.login(mk({"url": url + "login", "account": "mira",
+                                   "user_field": "username", "body": "form"}))
+        assert res.counts.get("established") == 0
+        assert client.sessions() == []
+    json_creds = {"mira": {"user": acct["email"], "password": acct["password"],
+                           "totp_secret": wrong}}
+    async with ctx_for(url, accts=json_creds) as (mk, client, _rec):
+        res = await auth.login(mk({"url": url + "api/session", "account": "mira",
+                                   "user_field": "email", "body": "json"}))
         assert res.counts.get("established") == 0
         assert client.sessions() == []
 
