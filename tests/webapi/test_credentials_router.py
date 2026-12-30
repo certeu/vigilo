@@ -1,7 +1,48 @@
 from __future__ import annotations
 
+import json
+
+import pytest
+
+
+def test_login_secret_parses_and_normalizes_totp():
+    from src.webapi.credential_guard import CredentialRejected, parse_login_secret
+    parsed = parse_login_secret(json.dumps({
+        "user": "alice", "password": "pw",
+        "totp_secret": "jbsw-y3dp ehpk3pxp", "totp_field": "otp"}))
+    assert parsed["totp_secret"] == "JBSWY3DPEHPK3PXP"
+    assert parsed["totp_field"] == "otp"
+    for bad in ("not!base32", "JBSWY3DP"):
+        with pytest.raises(CredentialRejected):
+            parse_login_secret(json.dumps({
+                "user": "alice", "password": "pw", "totp_secret": bad}))
+    with pytest.raises(CredentialRejected):
+        parse_login_secret(json.dumps({
+            "user": "alice", "password": "pw",
+            "totp_secret": "JBSWY3DPEHPK3PXP", "totp_field": "answer"}))
+
 
 class TestCredentials:
+    async def test_login_account_accepts_optional_totp_secret(self, client, user_token):
+        h = {"Authorization": f"Bearer {user_token}"}
+        resp = await client.post("/credentials", headers=h, json={
+            "kind": "login_account", "label": "mira",
+            "secret": json.dumps({
+                "user": "mira", "password": "pw",
+                "totp_secret": "JBSWY3DPEHPK3PXP"})})
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["kind"] == "login_account"
+
+    async def test_login_account_rejects_malformed_totp_secret(
+            self, client, user_token):
+        h = {"Authorization": f"Bearer {user_token}"}
+        resp = await client.post("/credentials", headers=h, json={
+            "kind": "login_account", "label": "mira",
+            "secret": json.dumps({
+                "user": "mira", "password": "pw", "totp_secret": "not!base32"})})
+        assert resp.status_code == 422
+        assert "totp_secret" in resp.text
+
     async def test_create_hides_secret(self, client, user_token):
         h = {"Authorization": f"Bearer {user_token}"}
         resp = await client.post("/credentials", headers=h, json={

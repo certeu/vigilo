@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
+from src.services.totp import TOTP_FIELD_RE, is_valid_secret, normalize_secret
 from src.webapi.models import Credential
 
 GITLAB_KIND = "gitlab_token"
@@ -24,8 +25,9 @@ class CredentialRejected(ValueError):
 
 def parse_login_secret(plain: str | bytes) -> dict:
     """A ``login_account`` credential's PLAINTEXT secret as a dict:
-    ``{user, password, login_url?, user_field?, password_field?, method?, body?}``.
-    Raises :class:`CredentialRejected` for anything malformed."""
+    ``{user, password, login_url?, user_field?, password_field?, method?, body?,
+    totp_secret?, totp_field?}``. Raises :class:`CredentialRejected` for anything
+    malformed."""
     import json
     try:
         data = json.loads(plain.decode() if isinstance(plain, bytes) else str(plain))
@@ -38,9 +40,23 @@ def parse_login_secret(plain: str | bytes) -> dict:
     if not user or not password:
         raise CredentialRejected("login account needs a user and a password")
     for key, maxlen in (("user", 200), ("password", 500), ("login_url", 500),
-                        ("user_field", 100), ("password_field", 100), ("body", 20)):
+                        ("user_field", 100), ("password_field", 100), ("body", 20),
+                        ("totp_secret", 500), ("totp_field", 100)):
         if len(str(data.get(key) or "")) > maxlen:
             raise CredentialRejected(f"login account field {key} is too long")
+    totp_secret = str(data.get("totp_secret") or "").strip()
+    if totp_secret:
+        normalized = normalize_secret(totp_secret)
+        if len(normalized) < 16 or not is_valid_secret(normalized):
+            raise CredentialRejected(
+                "login account totp_secret must be at least 16 base32 characters "
+                "(A-Z and 2-7)")
+        totp_secret = normalized
+    totp_field = str(data.get("totp_field") or "").strip()
+    if totp_field and not (TOTP_FIELD_RE.search(totp_field)
+                           or totp_field.lower() in ("code", "pin")):
+        raise CredentialRejected(
+            "login account totp_field must be a recognised one-time-code field name")
     method = str(data.get("method") or "POST").upper()
     if method not in ("GET", "POST"):
         raise CredentialRejected("login account method must be GET or POST")
@@ -51,6 +67,8 @@ def parse_login_secret(plain: str | bytes) -> dict:
             "login_url": str(data.get("login_url") or "") or None,
             "user_field": str(data.get("user_field") or "") or None,
             "password_field": str(data.get("password_field") or "") or None,
+            "totp_secret": totp_secret or None,
+            "totp_field": totp_field or None,
             "method": method, "body": body}
 
 

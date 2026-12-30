@@ -25,12 +25,15 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from src.audit import redact as _registry
+from src.services.totp import TOTP_FIELD_SOURCE
 
 MASK = _registry.MASK
 SENSITIVE_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token",
 })
-SENSITIVE_PARAM = re.compile(r"(?i)pass|pwd|token|secret|session|auth|key|csrf")
+SENSITIVE_PARAM = re.compile(
+    rf"(?i)pass|pwd|token|secret|session|auth|key|csrf|{TOTP_FIELD_SOURCE}|"
+    r"^(?:code|pin)$")
 
 
 def register_secret(value: str | None) -> None:

@@ -10,54 +10,32 @@ Usage:
 
 from __future__ import annotations
 
-import hmac
 import json
 import math
-import re
-import struct
 import sys
 import time
+from pathlib import Path
 
-BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-
-
-def base32_decode(encoded: str) -> bytes:
-    clean = re.sub(r"[^A-Z2-7]", "", encoded.upper())
-    if not clean:
-        raise ValueError("TOTP secret is empty after cleaning")
-
-    output = []
-    bits = 0
-    value = 0
-    for char in clean:
-        idx = BASE32_ALPHABET.index(char)
-        value = (value << 5) | idx
-        bits += 5
-        if bits >= 8:
-            output.append((value >> (bits - 8)) & 0xFF)
-            bits -= 8
-
-    return bytes(output)
-
-
-def generate_hotp(secret: str, counter: int, digits: int = 6) -> str:
-    key = base32_decode(secret)
-    counter_bytes = struct.pack(">Q", counter)
-    digest = hmac.new(key, counter_bytes, "sha1").digest()
-
-    offset = digest[-1] & 0x0F
-    code = (
-        ((digest[offset] & 0x7F) << 24)
-        | ((digest[offset + 1] & 0xFF) << 16)
-        | ((digest[offset + 2] & 0xFF) << 8)
-        | (digest[offset + 3] & 0xFF)
+try:
+    from src.services.totp import (
+        base32_decode,
+        generate_hotp,
+        generate_totp,
+        is_valid_secret,
+        normalize_secret,
     )
-    return str(code % (10**digits)).zfill(digits)
+except ModuleNotFoundError:  # run directly from a checkout without installation
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from src.services.totp import (
+        base32_decode,
+        generate_hotp,
+        generate_totp,
+        is_valid_secret,
+        normalize_secret,
+    )
 
-
-def generate_totp(secret: str, time_step: int = 30, digits: int = 6) -> str:
-    counter = math.floor(time.time() / time_step)
-    return generate_hotp(secret, counter, digits)
+__all__ = ["base32_decode", "generate_hotp", "generate_totp", "is_valid_secret",
+           "normalize_secret"]
 
 
 def parse_secret(argv: list[str]) -> str:
@@ -74,7 +52,7 @@ def main() -> None:
         print(json.dumps({"status": "error", "message": "Missing required --secret argument", "retryable": False}))
         sys.exit(1)
 
-    if not re.match(r"^[A-Z2-7]+$", secret, re.IGNORECASE):
+    if not is_valid_secret(secret):
         print(json.dumps({"status": "error", "message": "Secret must be base32-encoded (A-Z and 2-7)", "retryable": False}))
         sys.exit(1)
 

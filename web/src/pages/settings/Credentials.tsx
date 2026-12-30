@@ -15,7 +15,7 @@ const KINDS: { value: Kind; label: string; hint: string; secretLabel: string }[]
   {
     value: "login_account",
     label: "Login account",
-    hint: "A synthetic test account (username + password) a grey-box assessment logs in with to compare what different users can access. The agent never sees the password.",
+    hint: "A synthetic test account (username + password, optional TOTP secret) a grey-box assessment logs in with to compare what different users can access. The agent never sees the secrets.",
     secretLabel: "Password",
   },
   {
@@ -42,6 +42,7 @@ export function Credentials() {
   const [username, setUsername] = useState("");
   const [label, setLabel] = useState("");
   const [secret, setSecret] = useState("");
+  const [totp, setTotp] = useState("");
   const [gitlabUrl, setGitlabUrl] = useState("");
   const [formErrors, setFormErrors] = useState<Record<string, string[]>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -64,6 +65,7 @@ export function Credentials() {
     setLabel("");
     setSecret("");
     setUsername("");
+    setTotp("");
     setGitlabUrl("");
     setFormErrors({});
     setFormError(null);
@@ -71,6 +73,7 @@ export function Credentials() {
   }
   function closeCreate() {
     setSecret("");
+    setTotp("");
     setCreating(false);
   }
 
@@ -88,11 +91,19 @@ export function Credentials() {
       const c = await api.createCredential({
         kind,
         label: label.trim(),
-        // a login account is stored as {"user", "password"} (encrypted like any secret)
-        secret: kind === "login_account" ? JSON.stringify({ user: username.trim(), password: secret }) : secret,
+        // a login account is stored as {"user", "password", "totp_secret"?}
+        // (encrypted like any secret)
+        secret: kind === "login_account"
+          ? JSON.stringify({
+              user: username.trim(),
+              password: secret,
+              ...(totp.trim() ? { totp_secret: totp.trim() } : {}),
+            })
+          : secret,
         gitlab_base_url: kind === "gitlab_token" && gitlabUrl.trim() ? gitlabUrl.trim() : null,
       });
       setSecret("");
+      setTotp("");
       setUsername("");
       setCreating(false);
       setNotice(`Saved “${c.label}”. The secret is stored encrypted and will not be shown again.`);
@@ -221,13 +232,31 @@ export function Credentials() {
             </div>
             <div>
               {kind === "login_account" && (
-                <div className="mb-3">
-                  <label htmlFor={`${ids}-user`} className="mb-1 block text-sm text-slate">Username</label>
-                  <input id={`${ids}-user`} className="field" autoComplete="off" value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    aria-invalid={errorsFor(formErrors, "username").length > 0} aria-describedby={`${ids}-user-err`} />
-                  <FieldError id={`${ids}-user-err`} messages={errorsFor(formErrors, "username")} />
-                </div>
+                <>
+                  <div className="mb-3">
+                    <label htmlFor={`${ids}-user`} className="mb-1 block text-sm text-slate">Username</label>
+                    <input id={`${ids}-user`} className="field" autoComplete="off" value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      aria-invalid={errorsFor(formErrors, "username").length > 0} aria-describedby={`${ids}-user-err`} />
+                    <FieldError id={`${ids}-user-err`} messages={errorsFor(formErrors, "username")} />
+                  </div>
+                  <div className="mb-3">
+                    <label htmlFor={`${ids}-totp`} className="mb-1 block text-sm text-slate">TOTP secret (optional)</label>
+                    <input
+                      id={`${ids}-totp`}
+                      type="password"
+                      className="field mono"
+                      value={totp}
+                      onChange={(e) => setTotp(e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-describedby={`${ids}-totp-hint`}
+                    />
+                    <p id={`${ids}-totp-hint`} className="mt-1 text-xs text-slate">
+                      Base32 secret for accounts with authenticator-based MFA. Leave empty when the account does not ask for a code.
+                    </p>
+                  </div>
+                </>
               )}
               <label htmlFor={`${ids}-secret`} className="mb-1 block text-sm text-slate">{k.secretLabel}</label>
               <input

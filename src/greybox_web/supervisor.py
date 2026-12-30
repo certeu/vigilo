@@ -313,8 +313,9 @@ def _unreachable_message(base_url: str, code: str | None,
 
 
 def _exchange_row(run_id: uuid.UUID, ex) -> GreyboxHttpExchange:
-    req_body = redaction.body(ex.request_body, "application/x-www-form-urlencoded") \
-        if ex.request_body else None
+    req_ct = next((v for k, v in ex.request_headers or []
+                   if str(k).lower() == "content-type"), None)
+    req_body = redaction.body(ex.request_body, req_ct) if ex.request_body else None
     resp_text, resp_trunc, omitted = _store_body(ex.response_body, ex.content_type)
     return GreyboxHttpExchange(
         run_id=run_id, ts=utcnow(), agent_id=ex.agent_id,
@@ -560,6 +561,7 @@ class RunSupervisor:
                 label = acct["label"]
                 self._account_secrets[label] = acct
                 redaction.register_secret(acct.get("password"))
+                redaction.register_secret(acct.get("totp_secret"))
         proxy = await self._load_proxy()
         policy: NetPolicy = self._injected.get("policy") or NetPolicy.from_settings()
         self.client = GuardedHttpClient(

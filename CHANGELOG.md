@@ -6,6 +6,11 @@ All notable changes to Vigilo. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Grey-box login accounts accept an optional TOTP secret, so an assessment can sign
+  in to accounts protected by an authenticator code (#62).
+
 ## [1.1.0] - 2026-12-18
 
 ### Added

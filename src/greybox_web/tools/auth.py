@@ -24,6 +24,7 @@ from src.greybox_web.tools import (
     cookies,
     excerpt,
 )
+from src.services.totp import TOTP_FIELD_RE, generate_totp
 
 # The fixed, well-known pairs (at most five, never generated).
 PAIRS: tuple[tuple[str, str], ...] = (
@@ -190,6 +191,8 @@ TOKEN_NESTS = ("data", "result", "session", "auth", "tokens")
 _HIDDEN_RE = re.compile(r"<input\b[^>]*>", re.I)
 _ATTR_RE = re.compile(r"""(\w[\w-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
 LOGIN_BODIES = ("auto", "form", "json", "jsonrpc")
+_NON_INPUT_TYPES = ("hidden", "submit", "button", "reset", "image", "checkbox",
+                    "radio", "file")
 
 
 def token_from_body(resp: HttpResponse) -> tuple[str | None, str]:
@@ -223,46 +226,158 @@ def hidden_fields(html: str, skip: set[str]) -> dict[str, str]:
     return out
 
 
+_TOTP_NEGATIVE_KEY = re.compile(r"(?i)(enabled|available|configured|supported|disabled)")
+_TOTP_CHALLENGE_VALUES = frozenset({
+    "required", "pending", "totp", "otp", "mfa", "2fa", "true",
+    "totp_required", "otp_required", "mfa_required", "2fa_required",
+    "totp_pending", "otp_pending", "mfa_pending", "2fa_pending"})
+
+
+def _looks_like_totp_field(name: str, generic: bool = False) -> bool:
+    low = str(name or "").strip().lower()
+    return bool(TOTP_FIELD_RE.search(low)) or (
+        generic and low in ("code", "pin"))
+
+
+def _form_fields(form: dict) -> tuple[list[dict], list[dict]]:
+    fields = [f for f in form.get("fields") or [] if f.get("name")]
+    visible = [f for f in fields if f.get("type") not in _NON_INPUT_TYPES]
+    return fields, visible
+
+
+def _otp_field(form: dict, configured_field: str = "",
+               generic: bool = False) -> str | None:
+    _fields, visible = _form_fields(form)
+    return next((f["name"] for f in visible
+                 if (configured_field and f["name"] == configured_field)
+                 or _looks_like_totp_field(f["name"], generic=generic)), None)
+
+
+def _login_totp_field(html: str, skip: set[str], configured_field: str = ""
+                      ) -> str | None:
+    """The one-time-code field of an HTML login form, when the form has one."""
+    if not html:
+        return None
+    from src.greybox_web.tools.discovery import parse_html
+    for form in parse_html(html).forms:
+        _fields, visible = _form_fields(form)
+        if not any(f.get("type") == "password" for f in visible):
+            continue
+        otp = next((f["name"] for f in visible
+                    if f["name"] not in skip
+                    and ((configured_field and f["name"] == configured_field)
+                         or _looks_like_totp_field(f["name"],
+                                                   generic=len(visible) <= 3))),
+                   None)
+        if otp:
+            return otp
+    return None
+
+
+def _totp_challenge(resp: HttpResponse, url: str, configured_field: str = ""
+                    ) -> dict | None:
+    """The TOTP step a login response asks for, or None."""
+    if resp.is_html:
+        from src.greybox_web.tools.discovery import parse_html
+        page_hints = bool(TOTP_FIELD_RE.search(resp.text))
+        for form in parse_html(resp.text).forms:
+            fields, visible = _form_fields(form)
+            if any(f.get("type") == "password" for f in visible):
+                continue
+            generic = page_hints and len(visible) <= 2
+            field = _otp_field(form, configured_field, generic=generic)
+            if field is None:
+                continue
+            hidden = {f["name"]: f.get("value", "") for f in fields
+                      if f.get("type") == "hidden"}
+            method = "POST" if (form.get("method") or "GET").upper() == "POST" else "GET"
+            return {"kind": "form", "url": urljoin(url, form.get("action") or url),
+                    "method": method, "hidden": hidden, "field": field}
+    if _json_totp_challenge(resp):
+        return {"kind": "json", "url": url, "method": "POST", "hidden": {},
+                "field": configured_field or "totp"}
+    return None
+
+
+def _json_totp_challenge(resp: HttpResponse) -> bool:
+    if "json" not in (resp.content_type or "") and not resp.text.lstrip().startswith("{"):
+        return False
+    try:
+        doc = json.loads(resp.text)
+    except ValueError:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    for key, value in doc.items():
+        name = str(key).lower()
+        if TOTP_FIELD_RE.search(name) and not _TOTP_NEGATIVE_KEY.search(name):
+            if value is True or (isinstance(value, dict) and value):
+                return True
+            if isinstance(value, str) and value.lower() in _TOTP_CHALLENGE_VALUES:
+                return True
+        if name in ("status", "step", "next", "challenge") and isinstance(value, str) \
+                and value.lower() in _TOTP_CHALLENGE_VALUES:
+            return True
+    return False
+
+
+def _login_payload(body: str, user_field: str, password_field: str,
+                   user: str, password: str,
+                   extra: dict[str, str] | None = None) -> dict:
+    payload = {user_field: user, password_field: password, **(extra or {})}
+    if body == "jsonrpc":
+        return {"jsonrpc": "2.0", "method": "auth.login", "params": payload, "id": 1}
+    return payload
+
+
 async def _preflight(ctx: ToolContext, url: str, skip: set[str]
-                     ) -> tuple[dict[str, str], str | None, list[int]]:
-    """Fetch the login page once, anonymously: hidden form fields (CSRF tokens)
-    and the pre-session cookie a CSRF-protected form needs to be accepted."""
+                     ) -> tuple[dict[str, str], str | None, list[int], str]:
+    """Fetch the login page once, anonymously: hidden form fields (CSRF tokens),
+    the pre-session cookie a CSRF-protected form needs to be accepted, and the
+    page HTML (for TOTP fields)."""
     try:
         page = await ctx.http.get(url, session="anon")
     except Exception:                                   # noqa: BLE001
-        return {}, None, []
+        return {}, None, [], ""
     if page.status >= 400 or "html" not in (page.content_type or ""):
-        return {}, cookie_from_response(page), list(page.exchange_ids)
+        return {}, cookie_from_response(page), list(page.exchange_ids), ""
     return (hidden_fields(page.text, skip), cookie_from_response(page),
-            list(page.exchange_ids))
+            list(page.exchange_ids), page.text)
 
 
 async def send_login(ctx: ToolContext, url: str, user_field: str,
                      password_field: str, user: str, password: str,
-                     method: str = "POST", body: str = "form"
+                     method: str = "POST", body: str = "form",
+                     totp_secret: str | None = None,
+                     totp_field: str = ""
                      ) -> tuple[HttpResponse, str | None, list[int]]:
     """One login attempt the way a client of this endpoint would send it:
     a form (with the page's hidden CSRF fields and pre-session cookie when the
     login page has them) or a JSON document. Returns (response, the pre-session
-    cookie that was sent, preflight exchange ids). Redirects are not followed."""
+    cookie that was sent, preflight exchange ids). Redirects are not followed.
+    ``totp_secret`` adds a fresh code to a single-step HTML login form's OTP
+    field (GET logins are query strings and are not extended)."""
     if method == "GET":
         return await send_pair(ctx, url, user_field, password_field, user, password,
                                method), None, []
     if body in ("json", "jsonrpc"):
-        payload = {user_field: user, password_field: password}
-        if body == "jsonrpc":
-            payload = {"jsonrpc": "2.0", "method": "auth.login",
-                       "params": payload, "id": 1}
+        payload = _login_payload(body, user_field, password_field, user, password)
         resp = await ctx.http.request(
             "POST", url, body=json.dumps(payload),
             content_type="application/json", follow=False, session="anon",
             headers=[("Accept", "application/json")])
         return resp, None, []
-    hidden, pre_cookie, pre_ids = await _preflight(ctx, url, {user_field, password_field})
-    if not hidden and not pre_cookie:
+    hidden, pre_cookie, pre_ids, html = await _preflight(
+        ctx, url, {user_field, password_field})
+    form = {**hidden, user_field: user, password_field: password}
+    if totp_secret:
+        otp_field = _login_totp_field(
+            html, {user_field, password_field}, totp_field)
+        if otp_field:
+            form[otp_field] = generate_totp(totp_secret)
+    if not hidden and not pre_cookie and len(form) == 2:
         return await send_pair(ctx, url, user_field, password_field, user, password,
                                method), None, pre_ids
-    form = {**hidden, user_field: user, password_field: password}
     resp = await ctx.http.request(
         "POST", url, body=urlencode(form),
         content_type="application/x-www-form-urlencoded", follow=False,
@@ -284,6 +399,50 @@ def merge_cookies(pre: str | None, resp: HttpResponse) -> str | None:
             jar[k] = v
     return "; ".join(f"{k}={v}" for k, v in jar.items()) or None
 
+
+async def _submit_totp(ctx: ToolContext, secret: dict, user_field: str,
+                       password_field: str, body: str, challenge: dict,
+                       pre_cookie: str | None,
+                       first_resp: HttpResponse) -> HttpResponse:
+    """Send the TOTP code in the challenge's form (or resend the API login with
+    the code); returns the response."""
+    code = generate_totp(str(secret["totp_secret"]))
+    field = str(secret.get("totp_field") or challenge["field"])
+    action = challenge["url"]
+    jar = merge_cookies(pre_cookie, first_resp)
+    if challenge["kind"] == "form":
+        form = {**challenge["hidden"], field: code}
+        if challenge["method"] == "GET":
+            target = action + ("&" if "?" in action else "?") + urlencode(form)
+            return await ctx.http.request(
+                "GET", target, follow=False, session="anon", cookie=jar or "")
+        return await ctx.http.request(
+            "POST", action, body=urlencode(form),
+            content_type="application/x-www-form-urlencoded", follow=False,
+            session="anon", cookie=jar or "")
+    if body in ("json", "jsonrpc"):
+        payload = _login_payload(body, user_field, password_field,
+                                 str(secret["user"]), str(secret["password"]),
+                                 {field: code})
+        return await ctx.http.request(
+            "POST", action, body=json.dumps(payload),
+            content_type="application/json", follow=False, session="anon",
+            cookie=jar or "", headers=[("Accept", "application/json")])
+    form = {user_field: str(secret["user"]),
+            password_field: str(secret["password"]), field: code}
+    return await ctx.http.request(
+        "POST", action, body=urlencode(form),
+        content_type="application/x-www-form-urlencoded", follow=False,
+        session="anon", cookie=jar or "")
+
+
+def _login_indicator(base: HttpResponse, resp: HttpResponse) -> str | None:
+    indicator = success_indicator(base, resp)
+    if indicator is None:
+        bearer, _ = token_from_body(resp)
+        if bearer and not token_from_body(base)[0]:
+            return "token"
+    return indicator
 
 
 async def login(ctx: ToolContext) -> ToolResult:
@@ -322,6 +481,8 @@ async def login(ctx: ToolContext) -> ToolResult:
     want = str(ctx.params.get("body") or secret.get("body") or "auto").lower()
     if want not in LOGIN_BODIES:
         want = "auto"
+    totp_secret = str(secret.get("totp_secret") or "").strip() or None
+    totp_field = str(secret.get("totp_field") or "").strip()
     path = urlsplit(url).path or "/"
     token = ctx.token()
     tried: list[str] = []
@@ -334,17 +495,33 @@ async def login(ctx: ToolContext) -> ToolResult:
     # client of this endpoint sends, with the operator's own account.
     for body in (["form", "json", "jsonrpc"] if want == "auto" else [want]):
         tried.append(body)
-        base, _, pre_ids = await send_login(ctx, url, user_field, password_field,
-                                            f"vgl{token}", f"vgl{token}", method, body)
+        base, _, pre_ids = await send_login(
+            ctx, url, user_field, password_field, f"vgl{token}", f"vgl{token}",
+            method, body)
         resp, pre_cookie, pre_ids2 = await send_login(
             ctx, url, user_field, password_field, str(secret["user"]),
-            str(secret["password"]), method, body)
+            str(secret["password"]), method, body, totp_secret=totp_secret,
+            totp_field=totp_field)
         ids += pre_ids + pre_ids2 + base.exchange_ids + resp.exchange_ids
-        indicator = success_indicator(base, resp)
+        indicator = _login_indicator(base, resp)
         bearer, _ = token_from_body(resp)
-        if indicator is None and bearer and not token_from_body(base)[0]:
-            indicator = "token"
-        if indicator is not None and resp.status < 400:
+        challenge = (_totp_challenge(resp, url, totp_field)
+                     if totp_secret and not bearer else None)
+        if challenge:
+            indicator = "totp"
+        if indicator is not None and (challenge or resp.status < 400):
+            if challenge:
+                resp = await _submit_totp(
+                    ctx, secret, user_field, password_field, body, challenge,
+                    pre_cookie, resp)
+                ids += list(resp.exchange_ids)
+                pre_cookie = None
+                indicator = _login_indicator(base, resp)
+                if indicator is None or resp.status >= 400:
+                    indicator = None
+                    if method == "GET":
+                        break
+                    continue
             break
         if method == "GET":
             break
